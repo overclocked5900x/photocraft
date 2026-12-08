@@ -255,7 +255,7 @@ fn drop_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, size: egui::Vec2, pair
 
     let border_color = match (is_hov, paired) {
         (true, _) => t.text_dim,
-        (false, true) => t.text_faint,
+        (false, true) => crate::host_extras::quiet_line(&t),
         (false, false) => t.separator,
     };
     let bg_color = if is_hov && !paired { t.hover } else { egui::Color32::TRANSPARENT };

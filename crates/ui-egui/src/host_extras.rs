@@ -272,6 +272,14 @@ pub fn windows(ctx: &egui::Context) {
 
 // ------------------------------------------------------------------------------------------------ Home
 
+/// The Home panels' outline before hover: halfway between the app's separator and its faint text, so it shows
+/// without standing out.
+pub fn quiet_line(t: &Tokens) -> egui::Color32 {
+    let (a, b) = (t.separator, t.text_faint);
+    let mid = |x: u8, y: u8| ((x as u16 + y as u16) / 2) as u8;
+    egui::Color32::from_rgb(mid(a.r(), b.r()), mid(a.g(), b.g()), mid(a.b(), b.b()))
+}
+
 /// The Home screen's left panel, `size` points: a heading with the button for the page's full window, the Assets /
 /// Elements tabs and search, and the pictures filling the rest (they scroll). A thin outline that brightens a little
 /// while the pointer is over it, as the drop panel beside it does. Nothing without a host.
@@ -282,7 +290,7 @@ pub fn home_panel(ui: &mut egui::Ui, size: egui::Vec2) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let over = ui.rect_contains_pointer(rect);
-    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_dim } else { t.text_faint }), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_dim } else { quiet_line(&t) }), egui::StrokeKind::Inside);
     let inner = rect.shrink(16.0);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     let name = host().unwrap_or_default();
@@ -518,8 +526,6 @@ struct SaveBox {
     /// The save sent to the page and the document's revision then, while it is being stored.
     busy: Option<(u64, u64)>,
     error: Option<String>,
-    /// Opened by the unsaved-changes prompt, which waits for it.
-    from_prompt: bool,
 }
 
 /// The page's Elements, as (id, name).
@@ -565,7 +571,7 @@ pub fn open_for_active(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 /// Puts up the save box for `doc`.
-pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, from_prompt: bool) {
+pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, _from_prompt: bool) {
     let Some(st) = app.session.documents().iter().find(|d| d.doc.id == doc) else { return };
     let (name, path, layered) = (st.doc.name.clone(), st.path.clone(), crate::services::plain_raster(&st.doc).is_none());
     STATE.with(|s| {
@@ -577,7 +583,7 @@ pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, from_prompt: bool) {
         let choice = if original.is_some() { None } else { Some(Flat::Png) };
         let to_element = !element_text.is_empty();
         s.save_box =
-            Some(SaveBox { doc, to_element, element_text, new_kind: 0, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None, from_prompt });
+            Some(SaveBox { doc, to_element, element_text, new_kind: 0, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None });
     });
 }
 
@@ -732,7 +738,6 @@ pub fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
 enum BoxAction {
     Save,
     Cancel,
-    Computer,
 }
 
 /// A section heading in the save box.
@@ -744,11 +749,11 @@ fn section(ui: &mut egui::Ui, label: &str) {
 
 /// File › Save to GenUju: where (Assets, or an Element: one typed with @ and picked from the matches, or a new one with
 /// its type), the format (the original's, PNG, JPEG, WebP or GIF) and the name. A layered picture says its layers are
-/// merged; Save to computer keeps them. The box keeps one size whatever is picked.
+/// merged; File › Save As keeps them. The box keeps one size whatever is picked.
 fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((doc, mut to_element, mut element_text, mut new_kind, mut choice, original, mut name, layered, busy, error, from_prompt)) = STATE.with(|s| {
+    let Some((mut to_element, mut element_text, mut new_kind, mut choice, original, mut name, layered, busy, error)) = STATE.with(|s| {
         s.borrow().save_box.as_ref().map(|b| {
-            (b.doc, b.to_element, b.element_text.clone(), b.new_kind, b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone(), b.from_prompt)
+            (b.to_element, b.element_text.clone(), b.new_kind, b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone())
         })
     }) else {
         return;
@@ -758,7 +763,7 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let host = host().unwrap_or_default();
     let mut action = None;
     let modal = egui::Modal::new(egui::Id::unique("genuju-save-box")).show(ctx, |ui| {
-        ui.set_width(380.0);
+        ui.set_width(420.0);
         ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Save to {host}"), &[("host", &host)])).font(crate::theme::semibold(15.0)));
         ui.add_space(4.0);
         crate::widgets::hairline(ui);
@@ -774,15 +779,31 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             });
             ui.add_space(4.0);
-            // The Element part keeps its room whether or not it is in use, so nothing below moves.
-            let top = ui.cursor().top();
-            ui.add_enabled_ui(to_element, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("@").color(t.text_dim));
-                    crate::widgets::text_field(ui, egui::Id::unique("genuju-save-element"), &mut element_text, tl!("Element name"), 360.0, false);
-                });
-                let typed = element_name(&element_text).to_lowercase();
-                let exact = find_element(&elements, &element_text);
+            let typed = element_name(&element_text).to_lowercase();
+            let exact = find_element(&elements, &element_text);
+            // Up to three of the person's Elements that start with what is typed, then ones that contain it.
+            let matches: Vec<String> = if !to_element || typed.is_empty() || exact.is_some() {
+                Vec::new()
+            } else {
+                let mut m: Vec<String> = elements.iter().map(|(_, n)| n).filter(|n| n.to_lowercase().starts_with(&typed)).cloned().collect();
+                m.extend(elements.iter().map(|(_, n)| n).filter(|n| !n.to_lowercase().starts_with(&typed) && n.to_lowercase().contains(&typed)).cloned());
+                m.truncate(3);
+                m
+            };
+            let field = ui
+                .add_enabled_ui(to_element, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("@").color(t.text_dim));
+                        crate::widgets::text_field(ui, egui::Id::unique("genuju-save-element"), &mut element_text, tl!("Element name"), 400.0, false)
+                    })
+                    .inner
+                })
+                .inner;
+            // One line under the field, the same height whatever it says: where the picture goes, or the new
+            // Element's type. The matches drop down over the box rather than taking room in it.
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(22.0);
                 let hint = |ui: &mut egui::Ui, text: String| {
                     ui.label(egui::RichText::new(text).color(t.text_faint).size(11.5));
                 };
@@ -792,27 +813,35 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 } else if typed.is_empty() {
                     hint(ui, tl!("Type an Element's name, or a new one.").to_owned());
                 } else {
-                    // Up to three of the person's Elements that start with what is typed, then ones that contain it.
-                    let mut matches: Vec<&String> = elements.iter().map(|(_, n)| n).filter(|n| n.to_lowercase().starts_with(&typed)).collect();
-                    matches.extend(elements.iter().map(|(_, n)| n).filter(|n| !n.to_lowercase().starts_with(&typed) && n.to_lowercase().contains(&typed)));
-                    for n in matches.into_iter().take(3) {
-                        if ui.add(egui::Label::new(egui::RichText::new(format!("@{n}")).color(t.text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            element_text = n.clone();
+                    hint(ui, tl!("New Element, type:").to_owned());
+                    for (i, (_, label)) in KINDS.iter().enumerate() {
+                        if ui.radio(new_kind == i, tl!(label)).clicked() {
+                            new_kind = i;
                         }
                     }
-                    hint(ui, crate::i18n::fmt(tl!("Or make a new Element @{element}:"), &[("element", element_name(&element_text))]));
-                    ui.horizontal(|ui| {
-                        for (i, (_, label)) in KINDS.iter().enumerate() {
-                            if ui.radio(new_kind == i, tl!(label)).clicked() {
-                                new_kind = i;
-                            }
-                        }
-                    });
                 }
             });
-            let used = ui.cursor().top() - top;
-            ui.add_space((150.0 - used).max(0.0));
-        ui.add_space(10.0);
+            if !matches.is_empty() && !busy {
+                let area = egui::Area::new(egui::Id::unique("genuju-save-matches"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(field.rect.left_bottom() + egui::vec2(0.0, 2.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            let width = field.rect.width() - 12.0;
+                            ui.set_width(width);
+                            // Names start at the left, as in a menu.
+                            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                                for n in &matches {
+                                    if ui.add(egui::Button::selectable(false, format!("@{n}")).min_size(egui::vec2(width, 22.0))).clicked() {
+                                        element_text = n.clone();
+                                    }
+                                }
+                            });
+                        });
+                    });
+                ctx.move_to_top(area.response.layer_id);
+            }
+            ui.add_space(8.0);
             section(ui, tl!("Format"));
             ui.horizontal_wrapped(|ui| {
                 if let Some(o) = original
@@ -827,15 +856,12 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             });
             ui.add_space(10.0);
-            section(ui, tl!("Name"));
-            crate::widgets::text_field(ui, egui::Id::unique("genuju-save-name"), &mut name, tl!("Name"), 380.0, false);
+            section(ui, tl!("Picture name"));
+            crate::widgets::text_field(ui, egui::Id::unique("genuju-save-name"), &mut name, tl!("Picture name"), 420.0, false);
             ui.add_space(10.0);
             if layered {
-                ui.label(egui::RichText::new(tl!("Layers are merged into one picture. To keep layers, save a PSD to your computer.")).color(t.text_dim).size(11.5));
+                ui.label(egui::RichText::new(tl!("Layers are merged into one picture. To keep layers, use File › Save As.")).color(t.text_dim).size(11.5));
                 ui.add_space(4.0);
-            }
-            if crate::widgets::secondary_button(ui, tl!("Save to computer instead"), 0.0).clicked() {
-                action = Some(BoxAction::Computer);
             }
         });
         ui.add_space(8.0);
@@ -882,22 +908,6 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
         }
         Some(BoxAction::Cancel) => STATE.with(|s| s.borrow_mut().save_box = None),
-        Some(BoxAction::Computer) => {
-            STATE.with(|s| s.borrow_mut().save_box = None);
-            // From the prompt: its own Save (to the computer). Otherwise File › Save As for this picture.
-            let r = if from_prompt {
-                crate::discard_ui::answer_choice(app, ctx, "save", false).map(|_| Value::Null)
-            } else {
-                if let Some(i) = app.session.documents().iter().position(|d| d.doc.id == doc) {
-                    app.session.set_active(i);
-                }
-                crate::menus::invoke(app, ctx, "file.saveAs", json!({}))
-            };
-            if let Err(e) = r {
-                app.ui.status = e;
-                app.ui.status_error = true;
-            }
-        }
         None => {}
     }
 }
