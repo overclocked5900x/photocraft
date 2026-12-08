@@ -6,7 +6,7 @@
 //! said and draws the controls: the Assets button and full-screen icon in the title bar, the Assets panel
 //! (Window › Assets), File › Open from Assets / Elements and the pictures on the Home screen.
 //!
-//! It also saves to the page: File › Save to GenUju (and File › Save of a picture that came from the page) asks where
+//! It also saves to the page: File › Save to GenUju asks where
 //! and in which flat format, sends the picture to the page, and marks the document saved once the page says it is
 //! stored. The unsaved-changes prompt offers it, and the page can ask for every unsaved document to be saved before
 //! it is left.
@@ -67,7 +67,8 @@ pub enum HostRequest {
     Fullscreen,
     /// Store this picture in the page's Assets (and in an Element when `element` is set); `source` is the asset it
     /// was edited from. The page answers with [`answer_save`] and the same `key`.
-    Save { key: u64, name: String, mime: String, bytes: Vec<u8>, element: Option<String>, source: Option<String> },
+    /// `new_element` is (name, kind) for an Element the page makes first.
+    Save { key: u64, name: String, mime: String, bytes: Vec<u8>, element: Option<String>, new_element: Option<(String, String)>, source: Option<String> },
     /// Whether any document has unsaved changes (sent when that changes).
     Unsaved(bool),
     /// The answer to the page's [`ask_leave`]: true once every unsaved document is saved (or there were none).
@@ -281,7 +282,7 @@ pub fn home_panel(ui: &mut egui::Ui, size: egui::Vec2) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let over = ui.rect_contains_pointer(rect);
-    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_faint } else { t.separator }), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_dim } else { t.text_faint }), egui::StrokeKind::Inside);
     let inner = rect.shrink(16.0);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     let name = host().unwrap_or_default();
@@ -503,8 +504,12 @@ struct Pending {
 /// File › Save to GenUju while it is up.
 struct SaveBox {
     doc: DocId,
-    /// The Element to save into; `None` is Assets only.
-    element: Option<String>,
+    /// Save into an Element (one of the page's, by name, or a new one) as well as Assets.
+    to_element: bool,
+    /// The Element's name as typed, without the @.
+    element_text: String,
+    /// A new Element's type, an index into [`KINDS`].
+    new_kind: usize,
     /// `None` is "Same as original".
     choice: Option<Flat>,
     original: Option<Flat>,
@@ -549,11 +554,6 @@ pub fn save_box_open() -> bool {
     STATE.with(|s| s.borrow().save_box.is_some())
 }
 
-/// Whether File › Save of the active document saves to the page: it came from there.
-pub fn wants_save_box(app: &PhotocraftApp) -> bool {
-    hosted() && app.session.active().is_some_and(|st| STATE.with(|s| s.borrow().sources.contains_key(&st.doc.id)))
-}
-
 /// File › Save to GenUju for the active document.
 pub fn open_for_active(app: &mut PhotocraftApp) -> Result<Value, String> {
     if !hosted() {
@@ -572,9 +572,12 @@ pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, from_prompt: bool) {
         let mut s = s.borrow_mut();
         let source = s.sources.get(&doc).cloned().unwrap_or_default();
         let original = source.original.or_else(|| path.as_deref().and_then(Flat::from_name)).or_else(|| Flat::from_name(&name));
-        let element = source.element.filter(|e| s.elements.iter().any(|(id, _)| id == e));
+        // Opened from an Element: saved into it again unless changed.
+        let element_text = source.element.and_then(|e| s.elements.iter().find(|(id, _)| *id == e).map(|(_, n)| n.clone())).unwrap_or_default();
         let choice = if original.is_some() { None } else { Some(Flat::Png) };
-        s.save_box = Some(SaveBox { doc, element, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None, from_prompt });
+        let to_element = !element_text.is_empty();
+        s.save_box =
+            Some(SaveBox { doc, to_element, element_text, new_kind: 0, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None, from_prompt });
     });
 }
 
@@ -585,11 +588,36 @@ fn clean(name: &str) -> String {
     if cleaned.is_empty() { "picture".into() } else { cleaned }
 }
 
+/// The types a new Element can have, as the page names them and as the box shows them.
+const KINDS: [(&str, &str); 4] = [("CHARACTER", "Character"), ("LOCATION", "Location"), ("PROP", "Prop"), ("STYLE", "Style")];
+
+/// A typed Element name: no @, no spaces around it.
+fn element_name(text: &str) -> &str {
+    text.trim().trim_start_matches('@').trim()
+}
+
+/// The page's Element called `text` (letter case ignored), as (id, name).
+fn find_element(elements: &[(String, String)], text: &str) -> Option<(String, String)> {
+    let want = element_name(text);
+    elements.iter().find(|(_, n)| !want.is_empty() && n.eq_ignore_ascii_case(want)).cloned()
+}
+
 /// Encodes the box's document in its format and sends it to the page.
 fn start_save(app: &PhotocraftApp) -> Result<(), String> {
-    let (doc, flat, name, element) = STATE
-        .with(|s| s.borrow().save_box.as_ref().map(|b| (b.doc, b.choice.or(b.original).unwrap_or(Flat::Png), b.name.clone(), b.element.clone())))
+    let (doc, flat, name, to_element, element_text, new_kind) = STATE
+        .with(|s| {
+            s.borrow().save_box.as_ref().map(|b| (b.doc, b.choice.or(b.original).unwrap_or(Flat::Png), b.name.clone(), b.to_element, b.element_text.clone(), b.new_kind))
+        })
         .ok_or("nothing to save")?;
+    let (element, new_element) = if !to_element {
+        (None, None)
+    } else if let Some((id, _)) = STATE.with(|s| find_element(&s.borrow().elements, &element_text)) {
+        (Some(id), None)
+    } else if element_name(&element_text).is_empty() {
+        return Err("type the Element's name after the @".into());
+    } else {
+        (None, Some((element_name(&element_text).to_owned(), KINDS[new_kind.min(KINDS.len() - 1)].0.to_owned())))
+    };
     let st = app.session.documents().iter().find(|d| d.doc.id == doc).ok_or("that picture is closed")?;
     let export = app.services.export.as_ref().ok_or("this build can't write pictures")?;
     let file = format!("{}.{}", clean(&name), flat.ext());
@@ -609,16 +637,16 @@ fn start_save(app: &PhotocraftApp) -> Result<(), String> {
         key
     });
     let source = STATE.with(|s| s.borrow().sources.get(&doc).and_then(|x| x.asset.clone()));
-    request(HostRequest::Save { key, name: file, mime: flat.mime().to_owned(), bytes, element, source });
+    request(HostRequest::Save { key, name: file, mime: flat.mime().to_owned(), bytes, element, new_element, source });
     Ok(())
 }
 
 /// The page stored (or failed to store) save `key`: the document is saved, the box closes and a waiting
 /// unsaved-changes prompt moves on; a failure shows in the box, which stays.
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, key: u64, result: Result<(), String>) {
-    let Some((doc, revision, element)) =
-        STATE.with(|s| s.borrow().save_box.as_ref().and_then(|b| b.busy.filter(|b| b.0 == key).map(|busy| (b.doc, busy.1, b.element.clone()))))
-    else {
+    let Some((doc, revision, element)) = STATE.with(|s| {
+        s.borrow().save_box.as_ref().and_then(|b| b.busy.filter(|b| b.0 == key).map(|busy| (b.doc, busy.1, b.to_element.then(|| element_name(&b.element_text).to_owned()))))
+    }) else {
         return;
     };
     if let Err(e) = result {
@@ -642,8 +670,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, key: u64, result: R
             app.session.set_active(b);
         }
     }
-    let element_name = STATE.with(|s| element.and_then(|e| s.borrow().elements.iter().find(|(id, _)| *id == e).map(|(_, n)| n.clone())));
-    app.ui.status = match element_name {
+    app.ui.status = match element {
         Some(n) => crate::i18n::fmt(tl!("Saved to @{element}"), &[("element", &n)]),
         None => tl!("Saved to Assets").into(),
     };
@@ -651,8 +678,6 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, key: u64, result: R
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.save_box = None;
-        // Saved there once, File › Save saves there again.
-        s.sources.entry(doc).or_default();
     });
     crate::discard_ui::saved_document(app, ctx, doc);
 }
@@ -717,11 +742,14 @@ fn section(ui: &mut egui::Ui, label: &str) {
     ui.add_space(2.0);
 }
 
-/// File › Save to GenUju: where (Assets, or one of the Elements), the format (the original's, PNG, JPEG, WebP or GIF)
-/// and the name. A layered picture says its layers are merged; Save to computer keeps them.
+/// File › Save to GenUju: where (Assets, or an Element: one typed with @ and picked from the matches, or a new one with
+/// its type), the format (the original's, PNG, JPEG, WebP or GIF) and the name. A layered picture says its layers are
+/// merged; Save to computer keeps them. The box keeps one size whatever is picked.
 fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((doc, mut element, mut choice, original, mut name, layered, busy, error, from_prompt)) = STATE.with(|s| {
-        s.borrow().save_box.as_ref().map(|b| (b.doc, b.element.clone(), b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone(), b.from_prompt))
+    let Some((doc, mut to_element, mut element_text, mut new_kind, mut choice, original, mut name, layered, busy, error, from_prompt)) = STATE.with(|s| {
+        s.borrow().save_box.as_ref().map(|b| {
+            (b.doc, b.to_element, b.element_text.clone(), b.new_kind, b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone(), b.from_prompt)
+        })
     }) else {
         return;
     };
@@ -737,21 +765,54 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ui.add_space(8.0);
         ui.add_enabled_ui(!busy, |ui| {
             section(ui, tl!("Save to"));
-            if ui.radio(element.is_none(), tl!("Assets")).clicked() {
-                element = None;
-            }
-            if !elements.is_empty() {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(tl!("Or an Element (it shows in Assets too)")).color(t.text_faint).size(11.5));
-                egui::ScrollArea::vertical().id_salt("genuju-save-elements").max_height(104.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (id, n) in &elements {
-                        if ui.radio(element.as_deref() == Some(id.as_str()), format!("@{n}")).clicked() {
-                            element = Some(id.clone());
+            ui.horizontal(|ui| {
+                if ui.radio(!to_element, tl!("Assets")).clicked() {
+                    to_element = false;
+                }
+                if ui.radio(to_element, tl!("An Element (it shows in Assets too)")).clicked() {
+                    to_element = true;
+                }
+            });
+            ui.add_space(4.0);
+            // The Element part keeps its room whether or not it is in use, so nothing below moves.
+            let top = ui.cursor().top();
+            ui.add_enabled_ui(to_element, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("@").color(t.text_dim));
+                    crate::widgets::text_field(ui, egui::Id::unique("genuju-save-element"), &mut element_text, tl!("Element name"), 360.0, false);
+                });
+                let typed = element_name(&element_text).to_lowercase();
+                let exact = find_element(&elements, &element_text);
+                let hint = |ui: &mut egui::Ui, text: String| {
+                    ui.label(egui::RichText::new(text).color(t.text_faint).size(11.5));
+                };
+                if !to_element {
+                } else if let Some((_, n)) = &exact {
+                    hint(ui, crate::i18n::fmt(tl!("Adds it to @{element}."), &[("element", n)]));
+                } else if typed.is_empty() {
+                    hint(ui, tl!("Type an Element's name, or a new one.").to_owned());
+                } else {
+                    // Up to three of the person's Elements that start with what is typed, then ones that contain it.
+                    let mut matches: Vec<&String> = elements.iter().map(|(_, n)| n).filter(|n| n.to_lowercase().starts_with(&typed)).collect();
+                    matches.extend(elements.iter().map(|(_, n)| n).filter(|n| !n.to_lowercase().starts_with(&typed) && n.to_lowercase().contains(&typed)));
+                    for n in matches.into_iter().take(3) {
+                        if ui.add(egui::Label::new(egui::RichText::new(format!("@{n}")).color(t.text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            element_text = n.clone();
                         }
                     }
-                });
-            }
-            ui.add_space(10.0);
+                    hint(ui, crate::i18n::fmt(tl!("Or make a new Element @{element}:"), &[("element", element_name(&element_text))]));
+                    ui.horizontal(|ui| {
+                        for (i, (_, label)) in KINDS.iter().enumerate() {
+                            if ui.radio(new_kind == i, tl!(label)).clicked() {
+                                new_kind = i;
+                            }
+                        }
+                    });
+                }
+            });
+            let used = ui.cursor().top() - top;
+            ui.add_space((150.0 - used).max(0.0));
+        ui.add_space(10.0);
             section(ui, tl!("Format"));
             ui.horizontal_wrapped(|ui| {
                 if let Some(o) = original
@@ -807,7 +868,7 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     STATE.with(|s| {
         if let Some(b) = s.borrow_mut().save_box.as_mut() {
-            (b.element, b.choice, b.name) = (element, choice, name);
+            (b.to_element, b.element_text, b.new_kind, b.choice, b.name) = (to_element, element_text, new_kind, choice, name);
         }
     });
     match action {

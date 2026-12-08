@@ -12,7 +12,7 @@
 //!   `leave`      `{ to: "host" | "computer" }`                the page is being left: save the unsaved work so
 //! From the app (`genuju-from-app`, `detail.kind`):
 //!   `ready`, `browse { shelf }`, `open { id }`, `fullscreen`,
-//!   `save { key, name, mime, bytes, element?, source? }`, `unsaved { on }`, `left { ok }`
+//!   `save { key, name, mime, bytes, element?, newElement?, elementKind?, source? }`, `unsaved { on }`, `left { ok }`
 
 use std::sync::PoisonError;
 
@@ -139,7 +139,7 @@ pub fn frame() {
             HostRequest::Browse(shelf) => post("browse", &[("shelf", shelf.key())]),
             HostRequest::Open(id) => post("open", &[("id", &id)]),
             HostRequest::Fullscreen => post("fullscreen", &[]),
-            HostRequest::Save { key, name, mime, bytes, element, source } => {
+            HostRequest::Save { key, name, mime, bytes, element, new_element, source } => {
                 let optional = |v: Option<String>| v.map_or(JsValue::NULL, |s| JsValue::from_str(&s));
                 post_values(
                     "save",
@@ -149,6 +149,8 @@ pub fn frame() {
                         ("mime", JsValue::from_str(&mime)),
                         ("bytes", js_sys::Uint8Array::from(bytes.as_slice()).into()),
                         ("element", optional(element)),
+                        ("newElement", optional(new_element.as_ref().map(|(n, _)| n.clone()))),
+                        ("elementKind", optional(new_element.map(|(_, k)| k))),
                         ("source", optional(source)),
                     ],
                 );

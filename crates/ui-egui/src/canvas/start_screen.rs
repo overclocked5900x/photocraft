@@ -246,7 +246,7 @@ fn render_first_run_content(app: &mut PhotocraftApp, ui: &mut egui::Ui, content_
 }
 
 /// The drop area, `size` points; a click opens the file picker. Beside the hosting page's panel (`paired`) its
-/// outline only brightens a little on hover, as that panel's does.
+/// outline shows before hover too and brightens on it, as that panel's does, with no fill.
 fn drop_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, size: egui::Vec2, paired: bool) {
     let t = crate::theme::Tokens::get(ui.ctx());
     let (drop_r, drop_resp) = ui.allocate_exact_size(size, Sense::click());
@@ -254,9 +254,9 @@ fn drop_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, size: egui::Vec2, pair
     let is_hov = drop_resp.hovered();
 
     let border_color = match (is_hov, paired) {
-        (true, true) => t.text_faint,
-        (true, false) => t.text_dim,
-        (false, _) => t.separator,
+        (true, _) => t.text_dim,
+        (false, true) => t.text_faint,
+        (false, false) => t.separator,
     };
     let bg_color = if is_hov && !paired { t.hover } else { egui::Color32::TRANSPARENT };
     ui.painter().rect_filled(drop_r, 8.0, bg_color);
