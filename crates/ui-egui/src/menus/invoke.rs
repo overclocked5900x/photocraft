@@ -162,6 +162,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::workspace_ui::menu(app, id, params) {
         return Some(r);
     }
+    // GenUju: File › Open from Assets / Elements, Window › Assets, the full-screen icon.
+    if let Some(r) = crate::host_extras::menu(id, params) {
+        return Some(r);
+    }
     // Window › Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source.
     if let Some(r) = crate::preset_panels::menu(app, id, params) {
         return Some(r);

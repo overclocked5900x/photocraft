@@ -140,31 +140,9 @@ fn render_start_rail(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail_w: f32) {
     crate::icons::paint(ui, house_box, "house", 16.0, t.text);
     ui.painter().text(egui::pos2(home_rect.left() + 34.0, home_rect.center().y), egui::Align2::LEFT_CENTER, tl!("Home"), crate::theme::semibold(13.5), t.text);
 
-    ui.add_space(4.0);
-
-    // 4. "Learn" Nav Item
-    let (learn_rect, learn_resp) = ui.allocate_exact_size(egui::vec2(rail_w, 32.0), Sense::click());
-    let learn_resp = learn_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    learn_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Learn")));
-    if learn_resp.hovered() {
-        ui.painter().rect_filled(learn_rect, 4.0, t.hover);
-    }
-    let learn_color = if learn_resp.hovered() { t.text } else { t.text_dim };
-    let sparkle_box = Rect::from_center_size(egui::pos2(learn_rect.left() + 20.0, learn_rect.center().y), egui::vec2(16.0, 16.0));
-    crate::icons::paint(ui, sparkle_box, "sparkles", 16.0, learn_color);
-    ui.painter().text(
-        egui::pos2(learn_rect.left() + 34.0, learn_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        tl!("Learn"),
-        crate::theme::semibold(13.5),
-        learn_color,
-    );
-    if learn_resp.clicked() {
-        crate::links::open(app, ui.ctx(), crate::links::TUTORIALS);
-    }
-
     // 5. Bottom pinned community links
-    let bottom_h = 100.0;
+    // GenUju: the heading and Learn join the links (#5 of the GenUju notes).
+    let bottom_h = 160.0;
     let avail_h = ui.available_height();
     let spacer = (avail_h - bottom_h - 20.0).max(24.0);
     ui.add_space(spacer);
@@ -172,11 +150,16 @@ fn render_start_rail(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail_w: f32) {
     let (b_sep_rect, _) = ui.allocate_exact_size(egui::vec2(sep_w, 1.0), Sense::hover());
     ui.painter().line_segment([b_sep_rect.min, egui::pos2(b_sep_rect.max.x, b_sep_rect.min.y)], egui::Stroke::new(1.0, t.separator));
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
+    // GenUju: ArtCraft's links under their own heading, with Learn among them.
+    let (head, _) = ui.allocate_exact_size(egui::vec2(rail_w, 20.0), Sense::hover());
+    ui.painter().text(egui::pos2(head.left() + 12.0, head.center().y), egui::Align2::LEFT_CENTER, tl!("ArtCraft links"), crate::theme::semibold(11.5), t.text_faint);
+    ui.add_space(2.0);
     render_rail_link(app, ui, rail_w, tl!("Website"), "link", crate::links::APP_PAGE);
     render_rail_link(app, ui, rail_w, tl!("Discord"), "message-square", crate::links::DISCORD);
     render_rail_link(app, ui, rail_w, tl!("GitHub"), "link-2", crate::links::GITHUB);
+    render_rail_link(app, ui, rail_w, tl!("Learn"), "sparkles", crate::links::TUTORIALS);
 }
 
 fn render_rail_link(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail_w: f32, label: &str, icon_name: &str, url: &str) {
@@ -236,9 +219,11 @@ fn render_first_run_content(app: &mut PhotocraftApp, ui: &mut egui::Ui, content_
     let drop_w = 540.0f32.min(content_w - 24.0);
     let drop_h = 200.0;
 
+    // GenUju: the hosting page's pictures above the drop area; the drop area then follows them instead of centring.
+    let shelf_h = crate::host_extras::home_shelf(ui, content_w);
     // Center vertically in available content area
     let avail_h = ui.available_height();
-    let top_space = ((avail_h - drop_h) / 2.0 - 50.0).max(40.0);
+    let top_space = if shelf_h > 0.0 { 24.0 } else { ((avail_h - drop_h) / 2.0 - 50.0).max(40.0) };
     ui.add_space(top_space);
 
     // Center horizontally across content_w

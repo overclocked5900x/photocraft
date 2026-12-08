@@ -94,7 +94,9 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     // A narrow bar drops what is also in a menu, the theme toggle first
                     // (Preferences), then search (Edit › Search), and narrows the switcher
                     // (Window › Workspace) before anything runs over.
-                    let room = ui.available_width();
+                    // GenUju: a hosting page's full-screen icon and Assets button keep their room first.
+                    let host_room = if crate::host_extras::hosted() { ICON_SLOT + crate::host_extras::ASSETS_BUTTON_WIDTH + 6.0 } else { 0.0 };
+                    let room = ui.available_width() - host_room;
                     let icons_shown: u8 = if room >= WORKSPACE_MIN + 2.0 * ICON_SLOT {
                         2
                     } else if room >= WORKSPACE_MIN + ICON_SLOT {
@@ -107,6 +109,8 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         app.ui.workspace = ws;
                         crate::menus::apply_workspace(app);
                     }
+                    // GenUju: full screen sits right of the search icon (this group lays out from its far end).
+                    crate::host_extras::fullscreen_button(ui);
                     if icons_shown >= 1
                         && icons::button(ui, "search", 28.0, app.ui.palette_open, &crate::shortcuts::tip_label(app, "Search commands", "edit.search")).clicked()
                     {
@@ -125,6 +129,8 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         }
                         button.context_menu(|ui| crate::prefs_ui::appearance_context_menu(app, ui));
                     }
+                    // GenUju: the Assets button, left of the icons.
+                    crate::host_extras::assets_button(ui);
                     if rtl { ui.min_rect().right() } else { ui.min_rect().left() }
                 };
                 free = if rtl { (controls_end, menus_end) } else { (menus_end, controls_end) };

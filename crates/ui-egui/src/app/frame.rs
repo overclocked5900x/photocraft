@@ -356,6 +356,7 @@ impl PhotocraftApp {
         if !home {
             brush_panel::window(self, &ctx);
             preset_panels::windows(self, &ctx);
+            crate::host_extras::windows(&ctx);
             gradient_ui::editor_window(self, &ctx);
             type_panels_ui::windows(self, &ctx);
             analysis_ui::windows(self, &ctx);

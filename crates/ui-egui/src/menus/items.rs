@@ -33,6 +33,8 @@ pub fn is_live(id: &str) -> bool {
         || crate::preset_panels::handles(id)
         || crate::type_panels_ui::handles(id)
         || crate::timeline_ui::handles(id)
+        // GenUju: the hosting page's commands.
+        || crate::host_extras::enabled(id).is_some()
 }
 
 /// Commands outside the catalogue that belong right after a catalogue item: `(id, after)`.

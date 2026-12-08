@@ -14,7 +14,7 @@ use photocraft_ui_egui::theme::ThemeKind;
 use photocraft_ui_egui::{FileDialogAnswer, FileDialogRequest, PhotocraftApp, Services};
 use wasm_bindgen::JsCast as _;
 
-type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+pub(crate) type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
 
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
@@ -97,6 +97,8 @@ pub fn start() {
                     PhotocraftApp::setup_context(&cc.egui_ctx, ThemeKind::Pro);
                     let inbox: Inbox = Arc::default();
                     let place_inbox: PlaceInbox = Arc::default();
+                    // GenUju: a hosting page's messages (its pictures open through the same inbox as drops).
+                    crate::host::listen(inbox.clone(), cc.egui_ctx.clone());
                     let served: Served = Arc::default();
                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
@@ -465,6 +467,7 @@ impl eframe::App for WebShell {
         }
         self.serve_fonts(ctx);
         self.app.logic_frame(ctx, frame);
+        crate::host::frame();
         self.save_presets(ctx);
         self.app.finish_type_reset_logic(ctx);
     }
@@ -556,7 +559,12 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
         cursor_pos: Some(cursor_pos),
         // Preferences live in the browser's localStorage.
         load_prefs: Some(Box::new(|| local_storage()?.get_item(PREFS_KEY).ok().flatten())),
-        save_prefs: Some(Box::new(|text: &str| local_storage().ok_or("no localStorage")?.set_item(PREFS_KEY, text).map_err(|e| format!("{e:?}")))),
+        // GenUju: a sandboxed frame has no storage at all; preferences then last for the session, with no
+        // failure notice (there is nothing a retry could reach).
+        save_prefs: Some(Box::new(|text: &str| match local_storage() {
+            Some(storage) => storage.set_item(PREFS_KEY, text).map_err(|e| format!("{e:?}")),
+            None => Ok(()),
+        })),
         load_gpu_memo: None,
         save_gpu_memo: None,
         shader_compiler: None,

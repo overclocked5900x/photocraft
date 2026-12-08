@@ -6,6 +6,8 @@
 pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "New…", Some("Cmd+N"), "file.new"),
     (&["File"], "Open…", Some("Cmd+O"), "file.open"),
+    (&["File"], "Open from Assets…", None, "host.openAssets"),
+    (&["File"], "Open from Elements…", None, "host.openElements"),
     (&["File"], "Open As…", Some("Cmd+Alt+Shift+O"), "file.openAs"),
     (&["File"], "Open as Smart Object…", None, "file.openAsSmartObject"),
     (&["File"], "Open EXR Parts…", None, "file.openExrParts"),
@@ -774,6 +776,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window", "Workspace"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
     (&["Window", "Workspace"], "Lock Workspace", None, "window.workspace.lockWorkspace"),
     (&["Window"], "---", None, "---"),
+    (&["Window"], "Assets", None, "window.panel.genujuAssets"),
     (&["Window"], "Actions", Some("Alt+F9"), "window.panel.actions"),
     (&["Window"], "Adjustments", None, "window.panel.adjustments"),
     (&["Window"], "Brush Settings", Some("F5"), "window.panel.brushSettings"),

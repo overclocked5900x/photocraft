@@ -30,6 +30,10 @@ mod indexed_presets;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+/// GenUju: the hosting page's channel.
+#[cfg(target_arch = "wasm32")]
+mod host;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     web::start();
