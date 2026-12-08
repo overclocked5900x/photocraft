@@ -52,6 +52,8 @@ const DISCARDING: &[(&str, Reach)] = &[
     ("file.closeOthers", Reach::AllButTarget),
     ("file.closeAll", Reach::All),
     (EXIT, Reach::All),
+    // GenUju: the page is being left (see `start_leave`).
+    (crate::host_extras::LEAVE, Reach::All),
 ];
 
 fn reach(id: &str) -> Option<Reach> {
@@ -109,6 +111,34 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
             app.ui.status_error = true;
         }
     }
+    true
+}
+
+/// GenUju: the hosting page is being left with unsaved work and the person chose there how to save it. Every unsaved
+/// document is answered that way (saved to the page, or to the computer) and closed, as quitting does; the prompt
+/// then runs `host.leave`. A save box cancelled or a save that fails brings the prompt back for that document.
+/// Returns whether it started.
+pub fn start_leave(app: &mut PhotocraftApp, to_host: bool) -> bool {
+    if app.discard.is_some() {
+        return false;
+    }
+    let (_, docs) = discarded(app, crate::host_extras::LEAVE, &Value::Null);
+    if docs.is_empty() {
+        return false;
+    }
+    let auto = Some(if to_host { Answer::Host } else { Answer::Save });
+    let prompt = Prompt {
+        id: crate::host_extras::LEAVE.to_string(),
+        params: Value::Null,
+        target: None,
+        docs,
+        focused: None,
+        apply_all: true,
+        auto,
+        auto_answered: None,
+        auto_control: false,
+    };
+    ask(app, prompt);
     true
 }
 
@@ -281,7 +311,8 @@ fn couldnt_save(e: String) -> String {
 pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Save can ask for a path and then TIFF or Targa Options, and then write in the background.
     // Wait for all three; cancellation or a failed save brings us back.
-    if app.file_dialog_open() || app.save_options_open() || app.saving() {
+    // GenUju: also while File › Save to GenUju is up (or storing).
+    if app.file_dialog_open() || app.save_options_open() || app.saving() || crate::host_extras::save_box_open() {
         // Hidden meanwhile: the question takes focus again when it comes back.
         if let Some(p) = app.discard.as_mut() {
             p.focused = None;
@@ -346,8 +377,12 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Yes/No already show Y/N. Cancel gets C on every platform (#4582). macOS still hides the
     // letters and keeps the shortcut.
     let cancel = (ButtonRole::Cancel, "Cancel", Some(Key::C), 84.0, Answer::Cancel);
+    // GenUju: hosted, the four answers are drawn by `host_buttons` instead.
+    let hosted = crate::host_extras::hosted() && !reverts;
     let buttons = if reverts {
         vec![(ButtonRole::Default, "Revert", Some(Key::R), 84.0, Answer::Discard), cancel]
+    } else if hosted {
+        Vec::new()
     } else if mac {
         vec![
             (ButtonRole::Default, "Save", Some(Key::S), 84.0, Answer::Save),
@@ -368,7 +403,7 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let row: Vec<DialogButton> =
         buttons.iter().zip(&labels).map(|(b, label)| DialogButton::new(b.0, label, b.3).focus(focus && b.0 == ButtonRole::Default)).collect();
     let modal = egui::Modal::new(egui::Id::unique("discard-prompt")).show(ctx, |ui| {
-        ui.set_max_width(420.0);
+        ui.set_max_width(if hosted { 600.0 } else { 420.0 });
         ui.label(egui::RichText::new(tl!(&title)).font(crate::theme::semibold(15.0)));
         ui.add_space(4.0);
         crate::widgets::hairline(ui);
@@ -381,7 +416,11 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if let Some(role) = crate::widgets::dialog_buttons(ui, &row) {
+            if hosted {
+                if let Some(a) = host_buttons(ui, focus) {
+                    answer = Some(a);
+                }
+            } else if let Some(role) = crate::widgets::dialog_buttons(ui, &row) {
                 answer = buttons.iter().find(|b| b.0 == role).map(|b| b.4);
             }
         });
@@ -391,7 +430,7 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Enter takes the default answer, unless Tab focused a button: that one took the Enter as a click.
     if answer.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-        answer = buttons.iter().find(|b| b.0 == ButtonRole::Default).map(|b| b.4);
+        answer = buttons.iter().find(|b| b.0 == ButtonRole::Default).map(|b| b.4).or(hosted.then_some(Answer::Host));
     }
     if let Some(p) = app.discard.as_mut() {
         p.apply_all = apply_all;
@@ -407,10 +446,35 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// GenUju: the hosted prompt's answers, right to left in a right-to-left row, so they read Save to GenUju…, Save to
+/// computer, Close without saving, Cancel.
+fn host_buttons(ui: &mut egui::Ui, focus: bool) -> Option<Answer> {
+    let mut hit = None;
+    if crate::widgets::secondary_button(ui, tl!("Cancel"), 84.0).clicked() {
+        hit = Some(Answer::Cancel);
+    }
+    if crate::widgets::secondary_button(ui, tl!("Close without saving"), 0.0).clicked() {
+        hit = Some(Answer::Discard);
+    }
+    if crate::widgets::secondary_button(ui, tl!("Save to computer"), 0.0).clicked() {
+        hit = Some(Answer::Save);
+    }
+    let host = crate::host_extras::host().unwrap_or_default();
+    let label = crate::i18n::fmt(tl!("Save to {host}…"), &[("host", &host)]);
+    let to_host = crate::widgets::primary_button(ui, &label, 0.0);
+    if focus {
+        to_host.request_focus();
+    }
+    if to_host.clicked() {
+        hit = Some(Answer::Host);
+    }
+    hit
+}
+
 /// Makes a Save or Don't Save answer about `doc` the answer for every document still to ask about.
 /// `from_control` says a control client gave it, so each later Save is judged as automation too.
 fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_control: bool) {
-    if !matches!(answer, Answer::Save | Answer::Discard) {
+    if !matches!(answer, Answer::Save | Answer::Discard | Answer::Host) {
         return;
     }
     if let Some(p) = app.discard.as_mut() {
@@ -427,6 +491,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => advance(app, ctx),
+        // GenUju: the save box; the prompt waits for it (`host_extras::finish_save` moves it on).
+        Answer::Host => crate::host_extras::open_save_box(app, doc, true),
         Answer::Save => {
             authorize_save(app, from_control)?;
             if save(app, ctx, doc) {
@@ -545,6 +611,8 @@ enum Answer {
     Save,
     Discard,
     Cancel,
+    /// GenUju: Save to the hosting page.
+    Host,
 }
 
 /// macOS keeps the plain button wording even though the keyboard shortcuts still work.

@@ -368,6 +368,8 @@ impl PhotocraftApp {
         layers_panel_ui::show_dialog(self, &ctx);
         rasterize_prompt::run_pending(self, &ctx);
         jobs_ui::dialog(self, &ctx);
+        // GenUju: saving to the hosting page (its box, its answers, leaving the page).
+        crate::host_extras::frame(self, &ctx);
         discard_ui::show(self, &ctx);
         tiff_options_ui::show(self, &ctx);
         targa_options_ui::show(self, &ctx);

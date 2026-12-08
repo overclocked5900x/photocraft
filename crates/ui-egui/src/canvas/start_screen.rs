@@ -214,49 +214,70 @@ fn render_start_content(app: &mut PhotocraftApp, ui: &mut egui::Ui, recent: &[St
 }
 
 fn render_first_run_content(app: &mut PhotocraftApp, ui: &mut egui::Ui, content_w: f32) {
-    let t = crate::theme::Tokens::get(ui.ctx());
+    // GenUju: with a hosting page, two panels of one size side by side: its pictures, and the drop area.
+    if crate::host_extras::hosted() {
+        let gap = 20.0;
+        let side = ((content_w - gap) / 2.0).clamp(200.0, 480.0);
+        let height = (side * 0.9).clamp(300.0, (ui.available_height() - 24.0).clamp(300.0, 520.0));
+        let pad_x = ((content_w - side * 2.0 - gap) / 2.0).max(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(pad_x);
+            ui.spacing_mut().item_spacing.x = gap;
+            crate::host_extras::home_panel(ui, egui::vec2(side, height));
+            drop_panel(app, ui, egui::vec2(side, height), true);
+        });
+        return;
+    }
 
     let drop_w = 540.0f32.min(content_w - 24.0);
     let drop_h = 200.0;
 
-    // GenUju: the hosting page's pictures above the drop area; the drop area then follows them instead of centring.
-    let shelf_h = crate::host_extras::home_shelf(ui, content_w);
     // Center vertically in available content area
     let avail_h = ui.available_height();
-    let top_space = if shelf_h > 0.0 { 24.0 } else { ((avail_h - drop_h) / 2.0 - 50.0).max(40.0) };
+    let top_space = ((avail_h - drop_h) / 2.0 - 50.0).max(40.0);
     ui.add_space(top_space);
 
     // Center horizontally across content_w
     let pad_x = ((content_w - drop_w) / 2.0).max(0.0);
     ui.horizontal(|ui| {
         ui.add_space(pad_x);
-
-        let (drop_r, drop_resp) = ui.allocate_exact_size(egui::vec2(drop_w, drop_h), Sense::click());
-        let drop_resp = drop_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tl!("Open…"));
-        let is_hov = drop_resp.hovered();
-
-        let border_color = if is_hov { t.text_dim } else { t.separator };
-        let bg_color = if is_hov { t.hover } else { egui::Color32::TRANSPARENT };
-        ui.painter().rect_filled(drop_r, 8.0, bg_color);
-        ui.painter().rect_stroke(drop_r, 8.0, egui::Stroke::new(1.0, border_color), egui::StrokeKind::Inside);
-
-        // Centered icon & message
-        let icon_box = Rect::from_center_size(egui::pos2(drop_r.center().x, drop_r.center().y - 18.0), egui::vec2(40.0, 40.0));
-        crate::icons::paint(ui, icon_box, "image", 34.0, if is_hov { t.text } else { t.text_dim });
-
-        let drop_msg = start_screen_drop_hint(app);
-        ui.painter().text(
-            egui::pos2(drop_r.center().x, drop_r.center().y + 20.0),
-            egui::Align2::CENTER_CENTER,
-            drop_msg,
-            crate::theme::medium(14.0),
-            if is_hov { t.text } else { t.text_faint },
-        );
-
-        if drop_resp.clicked() {
-            let _ = app.open_dialog_file();
-        }
+        drop_panel(app, ui, egui::vec2(drop_w, drop_h), false);
     });
+}
+
+/// The drop area, `size` points; a click opens the file picker. Beside the hosting page's panel (`paired`) its
+/// outline only brightens a little on hover, as that panel's does.
+fn drop_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, size: egui::Vec2, paired: bool) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let (drop_r, drop_resp) = ui.allocate_exact_size(size, Sense::click());
+    let drop_resp = drop_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tl!("Open…"));
+    let is_hov = drop_resp.hovered();
+
+    let border_color = match (is_hov, paired) {
+        (true, true) => t.text_faint,
+        (true, false) => t.text_dim,
+        (false, _) => t.separator,
+    };
+    let bg_color = if is_hov && !paired { t.hover } else { egui::Color32::TRANSPARENT };
+    ui.painter().rect_filled(drop_r, 8.0, bg_color);
+    ui.painter().rect_stroke(drop_r, 8.0, egui::Stroke::new(1.0, border_color), egui::StrokeKind::Inside);
+
+    // Centered icon & message
+    let icon_box = Rect::from_center_size(egui::pos2(drop_r.center().x, drop_r.center().y - 18.0), egui::vec2(40.0, 40.0));
+    crate::icons::paint(ui, icon_box, "image", 34.0, if is_hov { t.text } else { t.text_dim });
+
+    let drop_msg = start_screen_drop_hint(app);
+    ui.painter().text(
+        egui::pos2(drop_r.center().x, drop_r.center().y + 20.0),
+        egui::Align2::CENTER_CENTER,
+        drop_msg,
+        crate::theme::medium(14.0),
+        if is_hov { t.text } else { t.text_faint },
+    );
+
+    if drop_resp.clicked() {
+        let _ = app.open_dialog_file();
+    }
 }
 
 /// Hint displayed on the start screen for opening files.

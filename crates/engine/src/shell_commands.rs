@@ -29,6 +29,7 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("host.openAssets", "Open from Assets…", &["File"], None),
     ("host.openElements", "Open from Elements…", &["File"], None),
     ("host.fullscreen", "Full Screen", &[], None),
+    ("host.saveToGenuju", "Save to GenUju…", &["File"], None),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
     ("file.saveAs", "Save As…", &["File"], Some("Cmd+Shift+S")),
     ("file.exit", "Exit", &["File"], Some("Cmd+Q")),

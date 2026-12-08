@@ -5,11 +5,17 @@
 //! The page's messages arrive through the web shell (`apps/photocraft-web/src/host.rs`); this module holds what they
 //! said and draws the controls: the Assets button and full-screen icon in the title bar, the Assets panel
 //! (Window › Assets), File › Open from Assets / Elements and the pictures on the Home screen.
+//!
+//! It also saves to the page: File › Save to GenUju (and File › Save of a picture that came from the page) asks where
+//! and in which flat format, sends the picture to the page, and marks the document saved once the page says it is
+//! stored. The unsaved-changes prompt offers it, and the page can ask for every unsaved document to be saved before
+//! it is left.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Rect, Sense, vec2};
+use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -59,6 +65,13 @@ pub enum HostRequest {
     Open(String),
     /// Enter or leave full screen.
     Fullscreen,
+    /// Store this picture in the page's Assets (and in an Element when `element` is set); `source` is the asset it
+    /// was edited from. The page answers with [`answer_save`] and the same `key`.
+    Save { key: u64, name: String, mime: String, bytes: Vec<u8>, element: Option<String>, source: Option<String> },
+    /// Whether any document has unsaved changes (sent when that changes).
+    Unsaved(bool),
+    /// The answer to the page's [`ask_leave`]: true once every unsaved document is saved (or there were none).
+    Left(bool),
 }
 
 #[derive(Default)]
@@ -71,6 +84,20 @@ struct State {
     panel_open: bool,
     shelf: Shelf,
     query: String,
+    /// The page's Elements, as (id, name), for the save box.
+    elements: Vec<(String, String)>,
+    /// Pictures the page opened whose documents haven't appeared yet.
+    pending: Vec<Pending>,
+    /// Every document seen so far, and where the ones the page opened came from.
+    seen: HashSet<DocId>,
+    sources: HashMap<DocId, Source>,
+    save_box: Option<SaveBox>,
+    next_key: u64,
+    answers: Vec<(u64, Result<(), String>)>,
+    unsaved_sent: Option<bool>,
+    leave_ask: Option<bool>,
+    leaving: bool,
+    leave_done: bool,
 }
 
 thread_local! {
@@ -119,7 +146,7 @@ fn request(r: HostRequest) {
 
 /// Whether one of the host's commands can run: `None` for every other command.
 pub fn enabled(id: &str) -> Option<bool> {
-    matches!(id, "host.openAssets" | "host.openElements" | "host.fullscreen" | PANEL_ID).then(hosted)
+    matches!(id, "host.openAssets" | "host.openElements" | "host.fullscreen" | "host.saveToGenuju" | LEAVE | PANEL_ID).then(hosted)
 }
 
 /// The Window menu's check mark for the Assets panel.
@@ -128,7 +155,7 @@ pub fn checked(id: &str) -> Option<bool> {
 }
 
 /// Runs one of the host's commands: `None` for every other command.
-pub fn menu(id: &str, params: &Value) -> Option<Result<Value, String>> {
+pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if enabled(id).is_none() {
         return None;
     }
@@ -147,6 +174,12 @@ pub fn menu(id: &str, params: &Value) -> Option<Result<Value, String>> {
         "host.fullscreen" => {
             request(HostRequest::Fullscreen);
             json!({"fullscreen": true})
+        }
+        "host.saveToGenuju" => return Some(open_for_active(app)),
+        // Run by the unsaved-changes prompt once every document is answered (see `discard_ui::start_leave`).
+        LEAVE => {
+            STATE.with(|s| s.borrow_mut().leave_done = true);
+            json!({"left": true})
         }
         _ => {
             let open = STATE.with(|s| {
@@ -238,32 +271,35 @@ pub fn windows(ctx: &egui::Context) {
 
 // ------------------------------------------------------------------------------------------------ Home
 
-/// The Home screen's pictures, above the drop area: a heading, the button for the page's full window and two rows
-/// of pictures that scroll. Returns the height drawn (0 without a host).
-pub fn home_shelf(ui: &mut egui::Ui, width: f32) -> f32 {
+/// The Home screen's left panel, `size` points: a heading with the button for the page's full window, the Assets /
+/// Elements tabs and search, and the pictures filling the rest (they scroll). A thin outline that brightens a little
+/// while the pointer is over it, as the drop panel beside it does. Nothing without a host.
+pub fn home_panel(ui: &mut egui::Ui, size: egui::Vec2) {
     if !hosted() {
-        return 0.0;
+        return;
     }
-    let top = ui.cursor().top();
     let t = Tokens::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let over = ui.rect_contains_pointer(rect);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_faint } else { t.separator }), egui::StrokeKind::Inside);
+    let inner = rect.shrink(16.0);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     let name = host().unwrap_or_default();
-    let width = width.min(ui.available_width());
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        ui.horizontal(|ui| {
-            let heading = crate::i18n::fmt(tl!("Your {host} Assets and Elements"), &[("host", &name)]);
-            ui.label(egui::RichText::new(heading).font(crate::theme::semibold(13.0)).color(t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if outline_button(ui, tl!("Open the full window")).clicked() {
-                    let current = STATE.with(|s| s.borrow().shelf);
-                    request(HostRequest::Browse(current));
-                }
-            });
+    ui.horizontal(|ui| {
+        ui.set_width(inner.width());
+        let heading = crate::i18n::fmt(tl!("Your {host} pictures"), &[("host", &name)]);
+        ui.label(egui::RichText::new(heading).font(crate::theme::semibold(13.0)).color(t.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if outline_button(ui, tl!("Open the full window")).clicked() {
+                let current = STATE.with(|s| s.borrow().shelf);
+                request(HostRequest::Browse(current));
+            }
         });
-        ui.add_space(8.0);
-        shelf(ui, width, 96.0, 2.0 * 96.0 + 6.0);
     });
-    ui.cursor().top() - top
+    ui.add_space(10.0);
+    // The tabs row is 26 points and 6 below it; the pictures take what is left.
+    let grid = (inner.bottom() - ui.cursor().top() - 32.0).max(60.0);
+    shelf(&mut ui, inner.width(), 96.0, grid);
 }
 
 /// The Home screen's secondary button look (its Open… button): a hairline frame, a hover fill.
@@ -302,9 +338,11 @@ fn tab(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
     resp.clicked()
 }
 
-/// The Assets / Elements tabs, the search field and the grid of `side`-point square pictures, at most `max_height`
-/// tall (the rest scrolls). A click asks the page to open the picture.
-fn shelf(ui: &mut egui::Ui, width: f32, side: f32, max_height: f32) {
+/// The Assets / Elements tabs, the search field and the grid of square pictures about `target` points wide, sized so
+/// whole columns fill `width`, at most `max_height` tall (the rest scrolls). A click asks the page to open the picture.
+fn shelf(ui: &mut egui::Ui, width: f32, target: f32, max_height: f32) {
+    let columns = ((width + 6.0) / (target + 6.0)).floor().max(1.0);
+    let side = ((width - 6.0 * (columns - 1.0)) / columns).floor();
     let (mut current, mut query) = STATE.with(|s| {
         let s = s.borrow();
         (s.shelf, s.query.clone())
@@ -341,7 +379,7 @@ fn shelf(ui: &mut egui::Ui, width: f32, side: f32, max_height: f32) {
         ui.label(egui::RichText::new(text).color(t.text_faint));
         return;
     }
-    egui::ScrollArea::vertical().id_salt(("genuju-shelf", side as i32)).max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("genuju-shelf", target as i32)).max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
         ui.set_width(width);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -381,4 +419,424 @@ fn texture(ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
         s.textures.insert(id.to_owned(), handle.clone());
         Some(handle)
     })
+}
+
+// ------------------------------------------------------------------------------------------------ saving to the page
+
+/// The command the unsaved-changes prompt runs once the page's "save before leaving" is done.
+pub const LEAVE: &str = "host.leave";
+
+/// The flat formats the page's Assets take. Layered files (PSD, layered TIFF) are saved to the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flat {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+}
+
+impl Flat {
+    const ALL: [Flat; 4] = [Flat::Png, Flat::Jpeg, Flat::Webp, Flat::Gif];
+
+    fn ext(self) -> &'static str {
+        match self {
+            Flat::Png => "png",
+            Flat::Jpeg => "jpg",
+            Flat::Webp => "webp",
+            Flat::Gif => "gif",
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Flat::Png => "image/png",
+            Flat::Jpeg => "image/jpeg",
+            Flat::Webp => "image/webp",
+            Flat::Gif => "image/gif",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Flat::Png => "PNG",
+            Flat::Jpeg => "JPEG",
+            Flat::Webp => "WebP",
+            Flat::Gif => "GIF",
+        }
+    }
+
+    /// The format a file name's extension names, when it is one of these.
+    fn from_name(name: &str) -> Option<Self> {
+        let (_, ext) = name.rsplit_once('.')?;
+        match ext.to_ascii_lowercase().as_str() {
+            "png" => Some(Flat::Png),
+            "jpg" | "jpeg" => Some(Flat::Jpeg),
+            "webp" => Some(Flat::Webp),
+            "gif" => Some(Flat::Gif),
+            _ => None,
+        }
+    }
+}
+
+/// A file name without its extension (only a short run of letters and digits after the last dot counts as one).
+fn base(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && (2..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) => stem,
+        _ => name,
+    }
+}
+
+/// Where a document the page opened came from: the asset (the copy names it as what it was edited from), the Element
+/// it was picked in, and its format.
+#[derive(Clone, Debug, Default)]
+struct Source {
+    asset: Option<String>,
+    element: Option<String>,
+    original: Option<Flat>,
+}
+
+struct Pending {
+    stem: String,
+    source: Source,
+}
+
+/// File › Save to GenUju while it is up.
+struct SaveBox {
+    doc: DocId,
+    /// The Element to save into; `None` is Assets only.
+    element: Option<String>,
+    /// `None` is "Same as original".
+    choice: Option<Flat>,
+    original: Option<Flat>,
+    name: String,
+    layered: bool,
+    /// The save sent to the page and the document's revision then, while it is being stored.
+    busy: Option<(u64, u64)>,
+    error: Option<String>,
+    /// Opened by the unsaved-changes prompt, which waits for it.
+    from_prompt: bool,
+}
+
+/// The page's Elements, as (id, name).
+pub fn set_elements(list: Vec<(String, String)>) {
+    STATE.with(|s| s.borrow_mut().elements = list);
+}
+
+/// The page is opening a file called `name`: the document it becomes came from `asset`, picked in `element`.
+pub fn expect_source(name: &str, asset: Option<String>, element: Option<String>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.pending.push(Pending { stem: base(name).to_owned(), source: Source { asset, element, original: Flat::from_name(name) } });
+        // Opens that never turn into documents (a file that failed) mustn't pile up.
+        let extra = s.pending.len().saturating_sub(20);
+        s.pending.drain(..extra);
+    });
+}
+
+/// The page's answer to a [`HostRequest::Save`].
+pub fn answer_save(key: u64, result: Result<(), String>) {
+    STATE.with(|s| s.borrow_mut().answers.push((key, result)));
+}
+
+/// The page is being left: save every unsaved document to the page (`to_host`) or to the computer, then answer with
+/// [`HostRequest::Left`].
+pub fn ask_leave(to_host: bool) {
+    STATE.with(|s| s.borrow_mut().leave_ask = Some(to_host));
+}
+
+/// Whether the save box is up (the unsaved-changes prompt hides meanwhile).
+pub fn save_box_open() -> bool {
+    STATE.with(|s| s.borrow().save_box.is_some())
+}
+
+/// Whether File › Save of the active document saves to the page: it came from there.
+pub fn wants_save_box(app: &PhotocraftApp) -> bool {
+    hosted() && app.session.active().is_some_and(|st| STATE.with(|s| s.borrow().sources.contains_key(&st.doc.id)))
+}
+
+/// File › Save to GenUju for the active document.
+pub fn open_for_active(app: &mut PhotocraftApp) -> Result<Value, String> {
+    if !hosted() {
+        return Err("PhotoCraft isn't running inside a page it can save to".into());
+    }
+    let doc = app.session.active().ok_or("no document")?.doc.id;
+    open_save_box(app, doc, false);
+    Ok(json!({"dialog": "saveToGenuju"}))
+}
+
+/// Puts up the save box for `doc`.
+pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, from_prompt: bool) {
+    let Some(st) = app.session.documents().iter().find(|d| d.doc.id == doc) else { return };
+    let (name, path, layered) = (st.doc.name.clone(), st.path.clone(), crate::services::plain_raster(&st.doc).is_none());
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let source = s.sources.get(&doc).cloned().unwrap_or_default();
+        let original = source.original.or_else(|| path.as_deref().and_then(Flat::from_name)).or_else(|| Flat::from_name(&name));
+        let element = source.element.filter(|e| s.elements.iter().any(|(id, _)| id == e));
+        let choice = if original.is_some() { None } else { Some(Flat::Png) };
+        s.save_box = Some(SaveBox { doc, element, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None, from_prompt });
+    });
+}
+
+/// A name the page can store: no path characters, at most 80 characters.
+fn clean(name: &str) -> String {
+    let cleaned: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c }).collect();
+    let cleaned: String = cleaned.trim().chars().take(80).collect();
+    if cleaned.is_empty() { "picture".into() } else { cleaned }
+}
+
+/// Encodes the box's document in its format and sends it to the page.
+fn start_save(app: &PhotocraftApp) -> Result<(), String> {
+    let (doc, flat, name, element) = STATE
+        .with(|s| s.borrow().save_box.as_ref().map(|b| (b.doc, b.choice.or(b.original).unwrap_or(Flat::Png), b.name.clone(), b.element.clone())))
+        .ok_or("nothing to save")?;
+    let st = app.session.documents().iter().find(|d| d.doc.id == doc).ok_or("that picture is closed")?;
+    let export = app.services.export.as_ref().ok_or("this build can't write pictures")?;
+    let file = format!("{}.{}", clean(&name), flat.ext());
+    let mut settings = crate::ExportSettings::default();
+    if flat == Flat::Jpeg {
+        settings.jpeg_quality = Some(92);
+    }
+    let (bytes, _warnings) = export(&st.doc, &file, &settings)?;
+    let revision = st.revision;
+    let key = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.next_key += 1;
+        let key = s.next_key;
+        if let Some(b) = s.save_box.as_mut() {
+            (b.busy, b.error) = (Some((key, revision)), None);
+        }
+        key
+    });
+    let source = STATE.with(|s| s.borrow().sources.get(&doc).and_then(|x| x.asset.clone()));
+    request(HostRequest::Save { key, name: file, mime: flat.mime().to_owned(), bytes, element, source });
+    Ok(())
+}
+
+/// The page stored (or failed to store) save `key`: the document is saved, the box closes and a waiting
+/// unsaved-changes prompt moves on; a failure shows in the box, which stays.
+fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, key: u64, result: Result<(), String>) {
+    let Some((doc, revision, element)) =
+        STATE.with(|s| s.borrow().save_box.as_ref().and_then(|b| b.busy.filter(|b| b.0 == key).map(|busy| (b.doc, busy.1, b.element.clone()))))
+    else {
+        return;
+    };
+    if let Err(e) = result {
+        STATE.with(|s| {
+            if let Some(b) = s.borrow_mut().save_box.as_mut() {
+                (b.busy, b.error) = (None, Some(e));
+            }
+        });
+        return;
+    }
+    // Saved as it was when sent. The session edits only its active document, so this one is made active for it.
+    if let Some(i) = app.session.documents().iter().position(|d| d.doc.id == doc) {
+        let before = app.session.active_index();
+        app.session.set_active(i);
+        if let Some(st) = app.session.active_mut()
+            && st.revision == revision
+        {
+            st.saved_revision = revision;
+        }
+        if let Some(b) = before.filter(|&b| b != i) {
+            app.session.set_active(b);
+        }
+    }
+    let element_name = STATE.with(|s| element.and_then(|e| s.borrow().elements.iter().find(|(id, _)| *id == e).map(|(_, n)| n.clone())));
+    app.ui.status = match element_name {
+        Some(n) => crate::i18n::fmt(tl!("Saved to @{element}"), &[("element", &n)]),
+        None => tl!("Saved to Assets").into(),
+    };
+    app.ui.status_error = false;
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.save_box = None;
+        // Saved there once, File › Save saves there again.
+        s.sources.entry(doc).or_default();
+    });
+    crate::discard_ui::saved_document(app, ctx, doc);
+}
+
+/// Once per frame: notes where newly opened documents came from, takes the page's answers, runs a "save before
+/// leaving" the page asked for, tells the page whether anything is unsaved and draws the save box.
+pub fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if !hosted() {
+        return;
+    }
+    let docs: Vec<(DocId, String)> = app.session.documents().iter().map(|d| (d.doc.id, d.doc.name.clone())).collect();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        for (id, name) in &docs {
+            if s.seen.insert(*id)
+                && let Some(i) = s.pending.iter().position(|p| name.starts_with(&p.stem))
+            {
+                let p = s.pending.remove(i);
+                s.sources.insert(*id, p.source);
+            }
+        }
+    });
+    let answers = STATE.with(|s| std::mem::take(&mut s.borrow_mut().answers));
+    for (key, result) in answers {
+        finish_save(app, ctx, key, result);
+    }
+    if let Some(to_host) = STATE.with(|s| s.borrow_mut().leave_ask.take()) {
+        if !app.has_unsaved_work() {
+            request(HostRequest::Left(true));
+        } else if crate::discard_ui::start_leave(app, to_host) {
+            STATE.with(|s| (s.borrow_mut().leaving, s.borrow_mut().leave_done) = (true, false));
+        } else {
+            request(HostRequest::Left(false));
+        }
+    }
+    if STATE.with(|s| s.borrow().leaving) && app.discard.is_none() && !save_box_open() {
+        let done = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.leaving = false;
+            std::mem::take(&mut s.leave_done)
+        });
+        request(HostRequest::Left(done));
+    }
+    let unsaved = app.has_unsaved_work();
+    if STATE.with(|s| s.borrow_mut().unsaved_sent.replace(unsaved)) != Some(unsaved) {
+        request(HostRequest::Unsaved(unsaved));
+    }
+    save_box(app, ctx);
+}
+
+#[derive(Clone, Copy)]
+enum BoxAction {
+    Save,
+    Cancel,
+    Computer,
+}
+
+/// A section heading in the save box.
+fn section(ui: &mut egui::Ui, label: &str) {
+    let t = Tokens::get(ui.ctx());
+    ui.label(egui::RichText::new(label).font(crate::theme::semibold(12.0)).color(t.text_dim));
+    ui.add_space(2.0);
+}
+
+/// File › Save to GenUju: where (Assets, or one of the Elements), the format (the original's, PNG, JPEG, WebP or GIF)
+/// and the name. A layered picture says its layers are merged; Save to computer keeps them.
+fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some((doc, mut element, mut choice, original, mut name, layered, busy, error, from_prompt)) = STATE.with(|s| {
+        s.borrow().save_box.as_ref().map(|b| (b.doc, b.element.clone(), b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone(), b.from_prompt))
+    }) else {
+        return;
+    };
+    let elements = STATE.with(|s| s.borrow().elements.clone());
+    let t = Tokens::get(ctx);
+    let host = host().unwrap_or_default();
+    let mut action = None;
+    let modal = egui::Modal::new(egui::Id::unique("genuju-save-box")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Save to {host}"), &[("host", &host)])).font(crate::theme::semibold(15.0)));
+        ui.add_space(4.0);
+        crate::widgets::hairline(ui);
+        ui.add_space(8.0);
+        ui.add_enabled_ui(!busy, |ui| {
+            section(ui, tl!("Save to"));
+            if ui.radio(element.is_none(), tl!("Assets")).clicked() {
+                element = None;
+            }
+            if !elements.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(tl!("Or an Element (it shows in Assets too)")).color(t.text_faint).size(11.5));
+                egui::ScrollArea::vertical().id_salt("genuju-save-elements").max_height(104.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (id, n) in &elements {
+                        if ui.radio(element.as_deref() == Some(id.as_str()), format!("@{n}")).clicked() {
+                            element = Some(id.clone());
+                        }
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            section(ui, tl!("Format"));
+            ui.horizontal_wrapped(|ui| {
+                if let Some(o) = original
+                    && ui.radio(choice.is_none(), crate::i18n::fmt(tl!("Same as original ({format})"), &[("format", o.label())])).clicked()
+                {
+                    choice = None;
+                }
+                for f in Flat::ALL {
+                    if ui.radio(choice == Some(f), f.label()).clicked() {
+                        choice = Some(f);
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            section(ui, tl!("Name"));
+            crate::widgets::text_field(ui, egui::Id::unique("genuju-save-name"), &mut name, tl!("Name"), 380.0, false);
+            ui.add_space(10.0);
+            if layered {
+                ui.label(egui::RichText::new(tl!("Layers are merged into one picture. To keep layers, save a PSD to your computer.")).color(t.text_dim).size(11.5));
+                ui.add_space(4.0);
+            }
+            if crate::widgets::secondary_button(ui, tl!("Save to computer instead"), 0.0).clicked() {
+                action = Some(BoxAction::Computer);
+            }
+        });
+        ui.add_space(8.0);
+        // One line kept for "Saving…" or what went wrong, so the box keeps its size throughout.
+        let (line, colour) = match (&error, busy) {
+            (_, true) => (tl!("Saving…").to_owned(), t.text_dim),
+            (Some(e), false) => (crate::i18n::fmt(tl!("Couldn't save: {error}"), &[("error", e)]), t.danger),
+            (None, false) => (" ".to_owned(), t.text_dim),
+        };
+        ui.label(egui::RichText::new(line).color(colour).size(11.5));
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let row = [
+                crate::widgets::DialogButton::new(crate::widgets::ButtonRole::Default, tl!("Save"), 84.0).enabled(!busy && !name.trim().is_empty()),
+                crate::widgets::DialogButton::new(crate::widgets::ButtonRole::Cancel, tl!("Cancel"), 84.0).enabled(!busy),
+            ];
+            match crate::widgets::dialog_buttons(ui, &row) {
+                Some(crate::widgets::ButtonRole::Default) => action = Some(BoxAction::Save),
+                Some(crate::widgets::ButtonRole::Cancel) => action = Some(BoxAction::Cancel),
+                _ => {}
+            }
+        });
+    });
+    if modal.should_close() && !busy {
+        action = Some(BoxAction::Cancel);
+    }
+    if action.is_none() && !busy && !name.trim().is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+        action = Some(BoxAction::Save);
+    }
+    STATE.with(|s| {
+        if let Some(b) = s.borrow_mut().save_box.as_mut() {
+            (b.element, b.choice, b.name) = (element, choice, name);
+        }
+    });
+    match action {
+        Some(BoxAction::Save) => {
+            if let Err(e) = start_save(app) {
+                STATE.with(|s| {
+                    if let Some(b) = s.borrow_mut().save_box.as_mut() {
+                        b.error = Some(e);
+                    }
+                });
+            }
+        }
+        Some(BoxAction::Cancel) => STATE.with(|s| s.borrow_mut().save_box = None),
+        Some(BoxAction::Computer) => {
+            STATE.with(|s| s.borrow_mut().save_box = None);
+            // From the prompt: its own Save (to the computer). Otherwise File › Save As for this picture.
+            let r = if from_prompt {
+                crate::discard_ui::answer_choice(app, ctx, "save", false).map(|_| Value::Null)
+            } else {
+                if let Some(i) = app.session.documents().iter().position(|d| d.doc.id == doc) {
+                    app.session.set_active(i);
+                }
+                crate::menus::invoke(app, ctx, "file.saveAs", json!({}))
+            };
+            if let Err(e) = r {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        None => {}
+    }
 }

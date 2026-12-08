@@ -16,6 +16,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "Close All", Some("Cmd+Alt+W"), "file.closeAll"),
     (&["File"], "Close Others", Some("Cmd+Alt+P"), "file.closeOthers"),
     (&["File"], "---", None, "---"),
+    (&["File"], "Save to GenUju…", None, "host.saveToGenuju"),
     (&["File"], "Save", Some("Cmd+S"), "file.save"),
     (&["File"], "Save As…", Some("Cmd+Shift+S"), "file.saveAs"),
     (&["File"], "Save a Copy…", Some("Cmd+Alt+S"), "file.saveACopy"),

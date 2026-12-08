@@ -77,6 +77,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
     }
+    // GenUju: File › Save of a picture that came from the hosting page saves back there (File › Save to GenUju).
+    if id == "file.save" && !app.automation_input && crate::host_extras::wants_save_box(app) {
+        return crate::host_extras::open_for_active(app);
+    }
     let r = invoke_unguarded(app, ctx, id, params)?;
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
     if id != "edit.search" {
@@ -163,7 +167,7 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(r);
     }
     // GenUju: File › Open from Assets / Elements, Window › Assets, the full-screen icon.
-    if let Some(r) = crate::host_extras::menu(id, params) {
+    if let Some(r) = crate::host_extras::menu(app, id, params) {
         return Some(r);
     }
     // Window › Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source.
