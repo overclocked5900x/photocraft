@@ -63,6 +63,8 @@ pub enum HostRequest {
     Browse(Shelf),
     /// Open this item as a document.
     Open(String),
+    /// Read the pictures again and send them.
+    Refresh,
     /// Enter or leave full screen.
     Fullscreen,
     /// Store this picture in the page's Assets (and in an Element when `element` is set); `source` is the asset it
@@ -81,6 +83,9 @@ struct State {
     fullscreen: bool,
     items: Vec<HostItem>,
     textures: HashMap<String, egui::TextureHandle>,
+    /// When the refresh button was pressed (egui's clock), while its icon turns, and whether the page has answered.
+    refreshing: Option<f64>,
+    refreshed: bool,
     requests: Vec<HostRequest>,
     panel_open: bool,
     shelf: Shelf,
@@ -127,12 +132,18 @@ pub fn set_fullscreen(on: bool) {
     STATE.with(|s| s.borrow_mut().fullscreen = on);
 }
 
-/// The page's pictures, replacing what it sent before. Their textures are made when first drawn.
+/// The page's pictures, replacing what it sent before. Their textures are made when first drawn; a picture that is
+/// still there unchanged keeps its own, since the page sends the list again whenever one is added.
 pub fn set_items(items: Vec<HostItem>) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.textures.clear();
+        let State { items: before, textures, .. } = &mut *s;
+        let old: HashMap<&str, &HostItem> = before.iter().map(|i| (i.id.as_str(), i)).collect();
+        let same: HashSet<&str> =
+            items.iter().filter(|i| old.get(i.id.as_str()).is_some_and(|o| o.size == i.size && o.rgba == i.rgba)).map(|i| i.id.as_str()).collect();
+        textures.retain(|id, _| same.contains(id.as_str()));
         s.items = items;
+        s.refreshed = true;
     });
 }
 
@@ -254,11 +265,12 @@ pub fn windows(ctx: &egui::Context) {
             let width = 340.0;
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(tl!("Assets")).color(t.text).size(12.0).strong());
+                ui.label(egui::RichText::new(tl!("Image Assets")).color(t.text).size(12.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::icons::button(ui, "x", 20.0, false, tl!("Close")).clicked() {
                         close = true;
                     }
+                    refresh_button(ui, 20.0);
                 });
             });
             crate::widgets::hairline(ui);
@@ -293,16 +305,15 @@ pub fn home_panel(ui: &mut egui::Ui, size: egui::Vec2) {
     ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if over { t.text_dim } else { quiet_line(&t) }), egui::StrokeKind::Inside);
     let inner = rect.shrink(16.0);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    let name = host().unwrap_or_default();
     ui.horizontal(|ui| {
         ui.set_width(inner.width());
-        let heading = crate::i18n::fmt(tl!("Your {host} pictures"), &[("host", &name)]);
-        ui.label(egui::RichText::new(heading).font(crate::theme::semibold(13.0)).color(t.text));
+        ui.label(egui::RichText::new(tl!("Image Assets")).font(crate::theme::semibold(13.0)).color(t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if outline_button(ui, tl!("Open the full window")).clicked() {
                 let current = STATE.with(|s| s.borrow().shelf);
                 request(HostRequest::Browse(current));
             }
+            refresh_button(ui, 28.0);
         });
     });
     ui.add_space(10.0);
@@ -324,6 +335,47 @@ fn outline_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, t.text);
     resp
+}
+
+/// The shortest and longest the refresh icon turns, in seconds: long enough to be seen, and not for ever when the
+/// page never answers.
+const TURN_MIN: f64 = 0.6;
+const TURN_MAX: f64 = 15.0;
+
+/// Whether the refresh icon still turns `passed` seconds after the click.
+fn turning(passed: f64, answered: bool) -> bool {
+    passed < TURN_MIN || (!answered && passed < TURN_MAX)
+}
+
+/// Asks the page for the pictures again. The icon turns until they are here; the pictures on show stay meanwhile.
+fn refresh_button(ui: &mut egui::Ui, side: f32) {
+    let label = tl!("Refresh");
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let resp = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tint = crate::icons::button_chrome(ui, rect, false, resp.hovered());
+    let now = ui.input(|i| i.time);
+    let passed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.refreshing.is_some_and(|at| !turning(now - at, s.refreshed)) {
+            s.refreshing = None;
+        }
+        s.refreshing.map(|at| now - at)
+    });
+    let angle = passed.map_or(0.0, |p| (p * std::f64::consts::TAU / 0.9) as f32);
+    let icon = Rect::from_center_size(rect.center(), vec2(side * 0.52, side * 0.52));
+    crate::icons::image("rotate-cw", icon.width(), tint).rotate(angle, vec2(0.5, 0.5)).paint_at(ui, icon);
+    if passed.is_some() {
+        ui.ctx().request_repaint();
+    } else if resp.clicked() {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.refreshing = Some(now);
+            s.refreshed = false;
+            s.requests.push(HostRequest::Refresh);
+        });
+        ui.ctx().request_repaint();
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ the grid
@@ -399,10 +451,7 @@ fn shelf(ui: &mut egui::Ui, width: f32, target: f32, max_height: f32) {
                 let (u, v) = if size.x > size.y { (size.y / size.x, 1.0) } else { (1.0, size.x / size.y) };
                 let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(u, v));
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-                egui::Image::from_texture(egui::load::SizedTexture::new(texture.id(), vec2(side, side)))
-                    .uv(uv)
-                    .corner_radius(4.0)
-                    .paint_at(ui, rect);
+                egui::Image::from_texture(egui::load::SizedTexture::new(texture.id(), vec2(side, side))).uv(uv).corner_radius(4.0).paint_at(ui, rect);
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
                     ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
@@ -582,8 +631,18 @@ pub fn open_save_box(app: &mut PhotocraftApp, doc: DocId, _from_prompt: bool) {
         let element_text = source.element.and_then(|e| s.elements.iter().find(|(id, _)| *id == e).map(|(_, n)| n.clone())).unwrap_or_default();
         let choice = if original.is_some() { None } else { Some(Flat::Png) };
         let to_element = !element_text.is_empty();
-        s.save_box =
-            Some(SaveBox { doc, to_element, element_text, new_kind: 0, choice, original, name: base(&name).trim().to_owned(), layered, busy: None, error: None });
+        s.save_box = Some(SaveBox {
+            doc,
+            to_element,
+            element_text,
+            new_kind: 0,
+            choice,
+            original,
+            name: base(&name).trim().to_owned(),
+            layered,
+            busy: None,
+            error: None,
+        });
     });
 }
 
@@ -612,7 +671,10 @@ fn find_element(elements: &[(String, String)], text: &str) -> Option<(String, St
 fn start_save(app: &PhotocraftApp) -> Result<(), String> {
     let (doc, flat, name, to_element, element_text, new_kind) = STATE
         .with(|s| {
-            s.borrow().save_box.as_ref().map(|b| (b.doc, b.choice.or(b.original).unwrap_or(Flat::Png), b.name.clone(), b.to_element, b.element_text.clone(), b.new_kind))
+            s.borrow()
+                .save_box
+                .as_ref()
+                .map(|b| (b.doc, b.choice.or(b.original).unwrap_or(Flat::Png), b.name.clone(), b.to_element, b.element_text.clone(), b.new_kind))
         })
         .ok_or("nothing to save")?;
     let (element, new_element) = if !to_element {
@@ -651,7 +713,10 @@ fn start_save(app: &PhotocraftApp) -> Result<(), String> {
 /// unsaved-changes prompt moves on; a failure shows in the box, which stays.
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, key: u64, result: Result<(), String>) {
     let Some((doc, revision, element)) = STATE.with(|s| {
-        s.borrow().save_box.as_ref().and_then(|b| b.busy.filter(|b| b.0 == key).map(|busy| (b.doc, busy.1, b.to_element.then(|| element_name(&b.element_text).to_owned()))))
+        s.borrow()
+            .save_box
+            .as_ref()
+            .and_then(|b| b.busy.filter(|b| b.0 == key).map(|busy| (b.doc, busy.1, b.to_element.then(|| element_name(&b.element_text).to_owned()))))
     }) else {
         return;
     };
@@ -752,9 +817,10 @@ fn section(ui: &mut egui::Ui, label: &str) {
 /// merged; File › Save As keeps them. The box keeps one size whatever is picked.
 fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some((mut to_element, mut element_text, mut new_kind, mut choice, original, mut name, layered, busy, error)) = STATE.with(|s| {
-        s.borrow().save_box.as_ref().map(|b| {
-            (b.to_element, b.element_text.clone(), b.new_kind, b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone())
-        })
+        s.borrow()
+            .save_box
+            .as_ref()
+            .map(|b| (b.to_element, b.element_text.clone(), b.new_kind, b.choice, b.original, b.name.clone(), b.layered, b.busy.is_some(), b.error.clone()))
     }) else {
         return;
     };
@@ -909,5 +975,38 @@ fn save_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         Some(BoxAction::Cancel) => STATE.with(|s| s.borrow_mut().save_box = None),
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    fn item(id: &str, shade: u8) -> HostItem {
+        HostItem { id: id.into(), title: id.into(), shelf: Shelf::Assets, size: [1, 1], rgba: vec![shade; 4] }
+    }
+
+    #[test]
+    fn the_icon_turns_until_the_page_answers_but_is_always_seen() {
+        assert!(turning(0.1, true));
+        assert!(!turning(1.0, true));
+        assert!(turning(1.0, false));
+        assert!(!turning(16.0, false));
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_textures_of_pictures_that_did_not_change() {
+        let ctx = egui::Context::default();
+        set_items(vec![item("same", 1), item("edited", 1), item("gone", 1)]);
+        for id in ["same", "edited", "gone"] {
+            assert!(texture(&ctx, id).is_some());
+        }
+        let before = texture(&ctx, "same").map(|t| t.id());
+        set_items(vec![item("new", 1), item("same", 1), item("edited", 2)]);
+        let kept = STATE.with(|s| s.borrow().textures.keys().cloned().collect::<Vec<_>>());
+        assert_eq!(kept, ["same"]);
+        assert_eq!(texture(&ctx, "same").map(|t| t.id()), before);
+        assert!(texture(&ctx, "new").is_some());
+        assert!(texture(&ctx, "gone").is_none());
     }
 }

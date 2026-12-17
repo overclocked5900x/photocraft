@@ -11,7 +11,7 @@
 //!   `saved`      `{ key, ok, error? }`                        a `save` was stored (or failed)
 //!   `leave`      `{ to: "host" | "computer" }`                the page is being left: save the unsaved work so
 //! From the app (`genuju-from-app`, `detail.kind`):
-//!   `ready`, `browse { shelf }`, `open { id }`, `fullscreen`,
+//!   `ready`, `browse { shelf }`, `open { id }`, `refresh` (send `items` again), `fullscreen`,
 //!   `save { key, name, mime, bytes, element?, newElement?, elementKind?, source? }`, `unsaved { on }`, `left { ok }`
 
 use std::sync::PoisonError;
@@ -58,7 +58,8 @@ pub fn listen(inbox: Inbox, ctx: egui::Context) {
                 let mut items = Vec::new();
                 if let Ok(array) = list.dyn_into::<js_sys::Array>() {
                     for value in array.iter().take(MAX_ITEMS) {
-                        let (Some(id), Some(w), Some(h), Some(rgba)) = (text(&value, "id"), number(&value, "w"), number(&value, "h"), bytes(&value, "rgba")) else {
+                        let (Some(id), Some(w), Some(h), Some(rgba)) = (text(&value, "id"), number(&value, "w"), number(&value, "h"), bytes(&value, "rgba"))
+                        else {
                             continue;
                         };
                         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || rgba.len() != w * h * 4 {
@@ -138,6 +139,7 @@ pub fn frame() {
         match request {
             HostRequest::Browse(shelf) => post("browse", &[("shelf", shelf.key())]),
             HostRequest::Open(id) => post("open", &[("id", &id)]),
+            HostRequest::Refresh => post("refresh", &[]),
             HostRequest::Fullscreen => post("fullscreen", &[]),
             HostRequest::Save { key, name, mime, bytes, element, new_element, source } => {
                 let optional = |v: Option<String>| v.map_or(JsValue::NULL, |s| JsValue::from_str(&s));
