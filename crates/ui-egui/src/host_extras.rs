@@ -78,15 +78,13 @@ pub enum HostRequest {
 }
 
 /// A picture being opened: its id, how far its download is (when the page knows), and when it was first drawn
-/// (egui's clock), so a quick open shows nothing.
+/// (egui's clock), which turns the spinner and ends a mark the page never clears.
 struct Opening {
     id: String,
     fraction: Option<f32>,
     at: Option<f64>,
 }
 
-/// How long an open runs before its picture shows it, in seconds: a quick one doesn't flash.
-const OPENING_SHOWN_AFTER: f64 = 0.2;
 /// The longest a picture shows it is opening when the page never says it is done.
 const OPENING_MAX: f64 = 120.0;
 
@@ -495,7 +493,7 @@ fn shelf(ui: &mut egui::Ui, width: f32, target: f32, max_height: f32) {
 }
 
 /// While the picture `id` is opening, darkens its tile and draws a spinner on it, or a ring that fills as its download
-/// comes in; nothing for the first moment, so a quick open doesn't flash. Returns whether it is opening.
+/// comes in, from the moment it is clicked. Returns whether it is opening.
 fn opening_mark(ui: &mut egui::Ui, rect: Rect, id: &str) -> bool {
     let now = ui.input(|i| i.time);
     let (passed, fraction) = STATE.with(|s| {
@@ -510,9 +508,6 @@ fn opening_mark(ui: &mut egui::Ui, rect: Rect, id: &str) -> bool {
     });
     let Some(passed) = passed else { return false };
     ui.ctx().request_repaint();
-    if passed < OPENING_SHOWN_AFTER {
-        return true;
-    }
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(140));
     let radius = (rect.width().min(rect.height()) * 0.16).clamp(8.0, 16.0);
