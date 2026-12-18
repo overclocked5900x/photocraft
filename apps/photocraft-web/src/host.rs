@@ -9,6 +9,7 @@
 //!   `open`       `{ name, bytes, asset?, element? }`          open these bytes as a document (from that asset)
 //!   `elements`   `{ elements: [{ id, name }] }`               the Elements File › Save to GenUju offers
 //!   `saved`      `{ key, ok, error? }`                        a `save` was stored (or failed)
+//!   `opening`    `{ id, fraction? }`                          a picture is opening (`fraction` downloaded); `id` null: done
 //!   `leave`      `{ to: "host" | "computer" }`                the page is being left: save the unsaved work so
 //! From the app (`genuju-from-app`, `detail.kind`):
 //!   `ready`, `browse { shelf }`, `open { id }`, `refresh` (send `items` again), `fullscreen`,
@@ -94,6 +95,10 @@ pub fn listen(inbox: Inbox, ctx: egui::Context) {
                     let error = text(&detail, "error").unwrap_or_else(|| "the page could not store it".to_owned());
                     host_extras::answer_save(key as u64, if ok { Ok(()) } else { Err(error) });
                 }
+            }
+            Some("opening") => {
+                let fraction = field(&detail, "fraction").as_f64().filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0) as f32);
+                host_extras::set_opening(text(&detail, "id"), fraction);
             }
             Some("leave") => host_extras::ask_leave(text(&detail, "to").as_deref() != Some("computer")),
             _ => {}

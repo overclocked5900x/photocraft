@@ -77,6 +77,19 @@ pub enum HostRequest {
     Left(bool),
 }
 
+/// A picture being opened: its id, how far its download is (when the page knows), and when it was first drawn
+/// (egui's clock), so a quick open shows nothing.
+struct Opening {
+    id: String,
+    fraction: Option<f32>,
+    at: Option<f64>,
+}
+
+/// How long an open runs before its picture shows it, in seconds: a quick one doesn't flash.
+const OPENING_SHOWN_AFTER: f64 = 0.2;
+/// The longest a picture shows it is opening when the page never says it is done.
+const OPENING_MAX: f64 = 120.0;
+
 #[derive(Default)]
 struct State {
     host: Option<String>,
@@ -86,6 +99,8 @@ struct State {
     /// When the refresh button was pressed (egui's clock), while its icon turns, and whether the page has answered.
     refreshing: Option<f64>,
     refreshed: bool,
+    /// The picture being opened: clicked here or named by the page, until the page says it is done.
+    opening: Option<Opening>,
     requests: Vec<HostRequest>,
     panel_open: bool,
     shelf: Shelf,
@@ -144,6 +159,18 @@ pub fn set_items(items: Vec<HostItem>) {
         textures.retain(|id, _| same.contains(id.as_str()));
         s.items = items;
         s.refreshed = true;
+    });
+}
+
+/// The page is opening the picture `id` (`fraction` of its download is here, when known), or, with `None`, is done.
+pub fn set_opening(id: Option<String>, fraction: Option<f32>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.opening = match (id, s.opening.take()) {
+            (None, _) => None,
+            (Some(id), Some(o)) if o.id == id => Some(Opening { fraction: fraction.or(o.fraction), ..o }),
+            (Some(id), _) => Some(Opening { id, fraction, at: None }),
+        };
     });
 }
 
@@ -452,16 +479,60 @@ fn shelf(ui: &mut egui::Ui, width: f32, target: f32, max_height: f32) {
                 let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(u, v));
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
                 egui::Image::from_texture(egui::load::SizedTexture::new(texture.id(), vec2(side, side))).uv(uv).corner_radius(4.0).paint_at(ui, rect);
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.hovered() {
+                let busy = opening_mark(ui, rect, &id);
+                let resp = if busy { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+                if resp.hovered() && !busy {
                     ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
                 }
-                if resp.on_hover_text(&title).clicked() {
+                // A picture already opening takes no second click; another picture still may.
+                if resp.on_hover_text(&title).clicked() && !busy {
+                    set_opening(Some(id.clone()), None);
                     request(HostRequest::Open(id));
                 }
             }
         });
     });
+}
+
+/// While the picture `id` is opening, darkens its tile and draws a spinner on it, or a ring that fills as its download
+/// comes in; nothing for the first moment, so a quick open doesn't flash. Returns whether it is opening.
+fn opening_mark(ui: &mut egui::Ui, rect: Rect, id: &str) -> bool {
+    let now = ui.input(|i| i.time);
+    let (passed, fraction) = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(o) = s.opening.as_mut().filter(|o| o.id == id) else { return (None, None) };
+        let at = *o.at.get_or_insert(now);
+        if now - at > OPENING_MAX {
+            s.opening = None;
+            return (None, None);
+        }
+        (Some(now - at), o.fraction)
+    });
+    let Some(passed) = passed else { return false };
+    ui.ctx().request_repaint();
+    if passed < OPENING_SHOWN_AFTER {
+        return true;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(140));
+    let radius = (rect.width().min(rect.height()) * 0.16).clamp(8.0, 16.0);
+    let stroke = egui::Stroke::new(3.0, egui::Color32::WHITE);
+    let track = egui::Stroke::new(3.0, egui::Color32::from_white_alpha(70));
+    painter.circle_stroke(rect.center(), radius, track);
+    // A ring that fills from the top once the download's size is known; a turning arc before.
+    let (start, sweep) = match fraction {
+        Some(f) => (-std::f32::consts::FRAC_PI_2, f.clamp(0.02, 1.0) * std::f32::consts::TAU),
+        None => ((passed * std::f64::consts::TAU / 0.8) as f32, std::f32::consts::TAU * 0.28),
+    };
+    let steps = ((sweep / std::f32::consts::TAU) * 48.0).ceil().max(2.0) as usize;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let a = start + sweep * i as f32 / steps as f32;
+            rect.center() + radius * vec2(a.cos(), a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
+    true
 }
 
 /// The item's texture, made from its thumbnail the first time it is drawn.
@@ -984,6 +1055,22 @@ mod refresh_tests {
 
     fn item(id: &str, shade: u8) -> HostItem {
         HostItem { id: id.into(), title: id.into(), shelf: Shelf::Assets, size: [1, 1], rgba: vec![shade; 4] }
+    }
+
+    #[test]
+    fn opening_follows_the_page_and_ends_when_it_says_done() {
+        let current = || STATE.with(|s| s.borrow().opening.as_ref().map(|o| (o.id.clone(), o.fraction)));
+        set_opening(Some("a".into()), None);
+        assert_eq!(current(), Some(("a".into(), None)));
+        set_opening(Some("a".into()), Some(0.5));
+        assert_eq!(current(), Some(("a".into(), Some(0.5))));
+        // A later message without a size keeps the last one known.
+        set_opening(Some("a".into()), None);
+        assert_eq!(current(), Some(("a".into(), Some(0.5))));
+        set_opening(Some("b".into()), None);
+        assert_eq!(current(), Some(("b".into(), None)));
+        set_opening(None, None);
+        assert_eq!(current(), None);
     }
 
     #[test]
