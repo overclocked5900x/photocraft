@@ -141,6 +141,7 @@ pub fn configure(ctx: &Context) {
         o.input_options.zoom_modifier = Modifiers::NONE;
         o.input_options.horizontal_scroll_modifier = Modifiers::SHIFT | Modifiers::COMMAND;
     });
+    crate::web_wheel::configure(ctx); // GenUju
 }
 
 /// Turn a Windows or Linux touchpad pinch, which arrives as Ctrl + wheel in fractions of a notch or points, into
@@ -391,7 +392,7 @@ pub fn read_with(
     touch_gestures: bool,
 ) -> Option<Wheel> {
     let options = ctx.options(|o| o.input_options);
-    let notch = options.line_scroll_speed;
+    let notch = crate::web_wheel::zoom_notch(options.line_scroll_speed, crate::web_wheel::WEB); // GenUju: a browser click
 
     // --- Modifier tracking (always runs for all callers) ---
     let (smoothed, zoom_delta, latest_alt, latest_shift, wheel, page) = ctx.input(|i| {
@@ -449,7 +450,7 @@ pub fn read_with(
             let d = *delta
                 * match unit {
                     MouseWheelUnit::Point => 1.0,
-                    MouseWheelUnit::Line => notch,
+                    MouseWheelUnit::Line => options.line_scroll_speed, // GenUju: was `notch`, the same outside a browser
                     MouseWheelUnit::Page => page,
                 };
             (sum + d, if *unsmoothed { instant + d } else { instant })

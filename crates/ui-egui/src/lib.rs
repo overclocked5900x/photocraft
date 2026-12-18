@@ -45,6 +45,7 @@ pub mod levels_clipping;
 pub mod links;
 /// GenUju: what a hosting page adds (Assets button, full screen, Assets panel, Home pictures).
 pub mod host_extras;
+pub mod web_wheel; // GenUju
 pub mod memory_warning;
 pub mod menu_catalog;
 pub mod menus;
