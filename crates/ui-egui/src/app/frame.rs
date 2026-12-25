@@ -107,6 +107,7 @@ impl PhotocraftApp {
                 }
             }
         }
+        crate::host_extras::pump(ctx); // GenUju: what the desktop build's connection has brought
         let arrived: Vec<(String, Vec<u8>)> =
             self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
         for (name, bytes) in arrived {
@@ -351,12 +352,15 @@ impl PhotocraftApp {
                 }
             }
         }
+        // GenUju: its Assets panel, on Home too in the desktop build, where the Assets button has nothing else to open.
+        if !home || crate::host_extras::desktop_build() {
+            crate::host_extras::windows(&ctx);
+        }
         // The floating editor windows belong to the editor: Home covers them (dialogs and notices
         // below stay).
         if !home {
             brush_panel::window(self, &ctx);
             preset_panels::windows(self, &ctx);
-            crate::host_extras::windows(&ctx);
             gradient_ui::editor_window(self, &ctx);
             type_panels_ui::windows(self, &ctx);
             analysis_ui::windows(self, &ctx);

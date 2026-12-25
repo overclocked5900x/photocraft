@@ -19,11 +19,13 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:windows.data.pdf.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
+    // GenUju: its changed build doesn't claim to be ArtCraft's.
+    let genuju = std::env::var_os("CARGO_FEATURE_GENUJU").is_some();
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../assets/app-icon/photocraft.ico")
         .set("ProductName", "PhotoCraft")
-        .set("FileDescription", "PhotoCraft image editor")
-        .set("CompanyName", "Learning Machines LLC")
+        .set("FileDescription", if genuju { "PhotoCraft, built by GenUju" } else { "PhotoCraft image editor" })
+        .set("CompanyName", if genuju { "GenUju" } else { "Learning Machines LLC" })
         .set("LegalCopyright", "Copyright (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");

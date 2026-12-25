@@ -130,6 +130,51 @@ pub fn set_host(name: String) {
     STATE.with(|s| s.borrow_mut().host = Some(name));
 }
 
+/// The host is gone (the desktop program's connection to GenUju ended): its commands and pictures go too.
+pub fn clear_host() {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        (s.host, s.opening, s.panel_open, s.refreshed) = (None, None, false, true);
+        s.items.clear();
+        s.textures.clear();
+        s.elements.clear();
+    });
+}
+
+/// Opens the Assets panel on this collection, or closes it when it already shows it.
+pub fn show_panel(shelf: Shelf) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        (s.panel_open, s.shelf) = (!(s.panel_open && s.shelf == shelf), shelf);
+    });
+}
+
+type Pump = Box<dyn FnMut(&egui::Context)>;
+
+thread_local! {
+    static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
+}
+
+/// The desktop program's connection to GenUju (`apps/photocraft/src/genuju.rs`): run once a frame, it hands over what
+/// has arrived and passes the requests on. The web shell does both itself.
+pub fn set_pump(pump: Pump) {
+    PUMP.with(|p| *p.borrow_mut() = Some(pump));
+}
+
+/// Whether this is GenUju's desktop build, which GenUju itself updates.
+pub fn desktop_build() -> bool {
+    PUMP.with(|p| p.borrow().is_some())
+}
+
+/// Runs the pump, before the frame opens the files that have arrived.
+pub fn pump(ctx: &egui::Context) {
+    PUMP.with(|p| {
+        if let Some(pump) = p.borrow_mut().as_mut() {
+            pump(ctx);
+        }
+    });
+}
+
 /// The host's name, when a page hosts the app.
 pub fn host() -> Option<String> {
     STATE.with(|s| s.borrow().host.clone())
@@ -334,7 +379,8 @@ pub fn home_panel(ui: &mut egui::Ui, size: egui::Vec2) {
         ui.set_width(inner.width());
         ui.label(egui::RichText::new(tl!("Image Assets")).font(crate::theme::semibold(13.0)).color(t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if outline_button(ui, tl!("Open the full window")).clicked() {
+            // The desktop build has no page to open it on: this is the whole list there.
+            if !desktop_build() && outline_button(ui, tl!("Open the full window")).clicked() {
                 let current = STATE.with(|s| s.borrow().shelf);
                 request(HostRequest::Browse(current));
             }

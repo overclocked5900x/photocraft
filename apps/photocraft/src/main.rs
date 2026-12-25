@@ -40,6 +40,8 @@ mod control_server;
 mod crash_guard;
 mod cursor;
 mod file_dialog_probe;
+#[cfg(feature = "genuju")]
+mod genuju;
 mod gpu_startup;
 #[cfg(target_os = "linux")]
 mod icon_theme;
@@ -639,6 +641,8 @@ fn main() -> eframe::Result {
             if let Some(primary) = single_instance {
                 app.services.os_events = Some(primary.connect(&cc.egui_ctx));
             }
+            #[cfg(feature = "genuju")]
+            genuju::start(&mut app, &cc.egui_ctx); // GenUju
             // Where file drags and drops are (winit 0.30 doesn't say).
             app.services.cursor_pos = cursor::service(cc);
             // The custom title bar's undecorated window must stay borderless, or its caption and
