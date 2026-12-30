@@ -140,7 +140,7 @@ pub enum Outcome {
     AfterJob(photocraft_engine::jobs::JobId),
 }
 
-fn wrap(r: Result<Value, String>) -> Outcome {
+pub(crate) fn wrap(r: Result<Value, String>) -> Outcome { // GenUju: pub(crate)
     match r {
         Ok(v) => ok(v),
         Err(e) => err(e),
@@ -150,7 +150,7 @@ fn wrap(r: Result<Value, String>) -> Outcome {
 /// Run a command the way automation does (script events off). Long commands may run as
 /// background jobs: by default the reply waits for the job's result (backward compatible); with
 /// `wait` false it is `{job, pending: true}` at once.
-fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, String>) -> Outcome {
+pub(crate) fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, String>) -> Outcome {
     let events_enabled = app.session.prefs().script_events.enabled;
     if events_enabled {
         app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);

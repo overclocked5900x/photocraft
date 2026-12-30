@@ -11,13 +11,18 @@
 //!   `saved`      `{ key, ok, error? }`                        a `save` was stored (or failed)
 //!   `opening`    `{ id, fraction? }`                          a picture is opening (`fraction` downloaded); `id` null: done
 //!   `leave`      `{ to: "host" | "computer" }`                the page is being left: save the unsaved work so
+//!   `ask`        `{ id, method, params, bytes? }`           a control request (`host_control.rs`, `control.rs`): params as JSON text
 //! From the app (`genuju-from-app`, `detail.kind`):
 //!   `ready`, `browse { shelf }`, `open { id }`, `refresh` (send `items` again), `fullscreen`,
-//!   `save { key, name, mime, bytes, element?, newElement?, elementKind?, source? }`, `unsaved { on }`, `left { ok }`
+//!   `save { key, name, mime, bytes, element?, newElement?, elementKind?, source? }`, `unsaved { on }`, `left { ok }`,
+//!   `answer { id, reply }` (to an `ask`: `{ ok, result | error }` as JSON text)
 
+use std::cell::RefCell;
 use std::sync::PoisonError;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use photocraft_ui_egui::host_extras::{self, HostItem, HostRequest, Shelf};
+use photocraft_ui_egui::{ControlRequest, host_control};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 
@@ -100,6 +105,17 @@ pub fn listen(inbox: Inbox, ctx: egui::Context) {
                 let fraction = field(&detail, "fraction").as_f64().filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0) as f32);
                 host_extras::set_opening(text(&detail, "id"), fraction);
             }
+            Some("ask") => {
+                if let (Some(id), Some(method)) = (number(&detail, "id"), text(&detail, "method")) {
+                    let params = text(&detail, "params").and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_else(|| serde_json::json!({}));
+                    let (request, reply) = ControlRequest::new(method, params);
+                    // One at a time: the page waits for each answer, so these bytes are this request's.
+                    host_control::hand_over(bytes(&detail, "bytes"));
+                    if ASKS.with(|a| a.borrow().as_ref().is_some_and(|tx| tx.send(request).is_ok())) {
+                        WAITING.with(|w| w.borrow_mut().push((id, reply)));
+                    }
+                }
+            }
             Some("leave") => host_extras::ask_leave(text(&detail, "to").as_deref() != Some("computer")),
             _ => {}
         }
@@ -132,11 +148,34 @@ fn post_values(kind: &str, extra: &[(&str, JsValue)]) {
 
 thread_local! {
     static ANNOUNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The app's control queue, which has no port in a browser, and the page's requests waiting for an answer.
+    static ASKS: RefCell<Option<Sender<ControlRequest>>> = const { RefCell::new(None) };
+    static WAITING: RefCell<Vec<(usize, Receiver<serde_json::Value>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The queue for `PhotocraftApp::with_control`.
+pub fn asks() -> Receiver<ControlRequest> {
+    let (tx, rx) = channel();
+    ASKS.with(|a| *a.borrow_mut() = Some(tx));
+    rx
 }
 
 /// Once per frame: says once that the app is running (the page then sends its messages), and passes on the app's
 /// requests made since the last frame.
-pub fn frame() {
+pub fn frame(ctx: &egui::Context) {
+    WAITING.with(|w| {
+        w.borrow_mut().retain(|(id, reply)| match reply.try_recv() {
+            Ok(value) => {
+                post_values("answer", &[("id", JsValue::from_f64(*id as f64)), ("reply", JsValue::from_str(&value.to_string()))]);
+                false
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50)); // nothing else may draw while a job runs
+                true
+            }
+            Err(TryRecvError::Disconnected) => false,
+        });
+    });
     if !ANNOUNCED.with(|a| a.replace(true)) {
         post("ready", &[]);
     }

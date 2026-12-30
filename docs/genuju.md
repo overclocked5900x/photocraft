@@ -14,6 +14,9 @@ Kept small on purpose, so taking a new upstream version stays a short merge.
 Our files:
 
 - `crates/ui-egui/src/host_extras.rs`: Home's pictures, the panel, the save box. Knows nothing about either connection.
+- `crates/ui-egui/src/host_control.rs`: what GenUju's AI asks for beside the control protocol: the picture, a file to open
+  or to place as a layer. The desktop build takes it over its control port, which GenUju's app opens with a key of its own;
+  the web build from the page.
 - `crates/ui-egui/src/web_wheel.rs`, `apps/photocraft-web/src/host.rs`: the web half.
 - `apps/photocraft/src/genuju.rs`: the desktop half. The messages and how they are framed are at its top.
 - `docs/genuju.md`: this page.

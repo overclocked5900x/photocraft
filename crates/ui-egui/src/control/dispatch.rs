@@ -11,7 +11,8 @@ use photocraft_engine::jobs::{CancelReport, JobId};
 type Handler = fn(&mut PhotocraftApp, &egui::Context, &ControlRequest) -> Option<Outcome>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
-    const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
+    // GenUju: host_control.
+    const HANDLERS: [Handler; 6] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods, crate::host_control::methods];
     HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS)))
 }
 
